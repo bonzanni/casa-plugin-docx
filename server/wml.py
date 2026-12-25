@@ -82,3 +82,26 @@ def mark_change(p) -> str | None:
     if rpr.find(qn("w:ins")) is not None:
         return "inserted"
     return None
+
+
+def joins_next(p) -> bool:
+    """Whether accepting the changes joins this paragraph to the next: its mark is a tracked deletion and
+    the next block in the same body or cell is a paragraph. A deleted mark with nothing to join (the last
+    paragraph of the body or of a cell, or a table follows) leaves the paragraph standing."""
+    if mark_change(p) != "deleted":
+        return False
+    nxt = p.getnext()
+    while nxt is not None and nxt.tag not in (W_P, W_TBL, W_SDT):
+        nxt = nxt.getnext()
+    return nxt is not None and nxt.tag == W_P
+
+
+def max_id(root) -> int:
+    """The largest integer ``w:id`` on any element under ``root`` (0 when there is none): annotation ids
+    (tracked changes, comment marks, bookmarks) share one space, and a new one must be above all of them."""
+    top = 0
+    for el in root.iter():
+        value = el.get(qn("w:id")) if isinstance(el.tag, str) else None
+        if value is not None and value.lstrip("-").isdigit():
+            top = max(top, int(value))
+    return top

@@ -10,7 +10,6 @@ import pytest
 from docx import Document
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import nsdecls, qn
-from lxml import etree
 
 import inline
 from inline import Piece, base_properties, new_runs, normalised, parse, plain, read, to_text
@@ -25,7 +24,7 @@ def T(text, **marks):
 
 
 def para(inner=""):
-    return parse_xml(f"<w:p {nsdecls('w', 'm', 'r', 'wp')}>{inner}</w:p>")
+    return parse_xml(f"<w:p {nsdecls('w', 'm', 'r', 'wp', 'w14')}>{inner}</w:p>")
 
 
 def rd(inner):
@@ -579,6 +578,60 @@ def test_read_counts_the_first_run_because_its_properties_are_what_a_rewrite_giv
     assert rd(f"<w:r><w:rPr>{TIMES}</w:rPr><w:drawing/></w:r>") == ("", ["image"])
 
 
+def test_read_compares_properties_that_cannot_be_canonicalised():
+    odd = '<w:color xmlns:z="relative" w:val="ABCDEF"/>'
+    assert rd(run("a", odd) + run("b", odd)) == ("ab", [])
+    assert rd(run("a", odd) + run("b", '<w:color w:val="ABCDEF"/>')) == ("ab", [])
+    assert rd(run("a", odd) + run("b", '<w:color w:val="000000"/>')) == ("ab", ["formatting"])
+
+
+def test_read_compares_properties_by_what_they_say_not_how_they_are_written():
+    fonts = '<w:rFonts w:hAnsi="Arial" w:ascii="Arial"></w:rFonts>'
+    assert rd(run("a", ARIAL) + run("b", fonts)) == ("ab", [])
+    fill = '<w14:textFill><w14:solidFill><w14:srgbClr w14:val="{}"/></w14:solidFill></w14:textFill>'
+    assert rd(run("a", fill.format("FF0000")) + run("b", fill.format("FF0000"))) == ("ab", [])
+    assert rd(run("a", fill.format("FF0000")) + run("b", fill.format("00FF00"))) == ("ab", ["formatting"])
+    assert rd(run("a", '<w:sz w:val="20"/>') + run("b", '<w:szCs w:val="20"/>')) == ("ab", ["formatting"])
+
+
+def test_read_text_and_instructions_through_comments():
+    assert rd("<w:r><w:t>A<!--note-->B<?pi x?>C</w:t></w:r>") == ("ABC", [])
+    roman = (fld("begin") + r"<w:r><w:instrText>PAGE<!--x--> \* roman</w:instrText></w:r>" + fld("separate")
+             + run("iv") + fld("end"))
+    assert rd(roman) == ("iv", ["field"])
+    split = fld("begin") + "<w:r><w:instrText> PA<!--x-->GE </w:instrText></w:r>" + fld("separate") + run("4") + fld(
+        "end")
+    assert rd(split) == ("<page/>", [])
+
+
+NOT_ELEMENTS = ["<!--note-->", "<?pi note?>"]
+
+
+@pytest.mark.parametrize("node", NOT_ELEMENTS)
+def test_read_passes_over_comments_and_processing_instructions(node):
+    p = para(f"{node}<w:r>{node}<w:rPr>{node}{ARIAL}{node}<w:b/>{node}</w:rPr>{node}<w:t>x</w:t>{node}</w:r>{node}"
+             + run("y", ARIAL) + f"<w:ins w:id='1' w:author='Clara'>{node}{run('z', ARIAL)}</w:ins>"
+             + f"<w:r><w:rPr>{ARIAL}</w:rPr><w:fldChar w:fldCharType='begin'/>{node}</w:r>" + instr(" PAGE ", ARIAL)
+             + fld("end", ARIAL))
+    assert read(p) == ([T("x", b=True), T("yz"), PAGE], ["change"])
+    assert children(base_properties(p)) == [qn("w:rFonts")]
+    assert base_properties(para(f"<w:r><w:rPr>{node}</w:rPr><w:t>x</w:t></w:r>")) is None
+    assert read(para(f"<w:r><w:rPr>{node}</w:rPr><w:t>x</w:t></w:r><w:r><w:t>y</w:t></w:r>")) == ([T("xy")], [])
+
+
+@pytest.mark.parametrize("node", NOT_ELEMENTS)
+def test_new_runs_passes_over_comments_and_processing_instructions(node):
+    base = parse_xml(f'<w:rPr {nsdecls("w")}>{node}<w:rFonts w:ascii="Arial"/>{node}<w:sz w:val="20"/>{node}</w:rPr>')
+    (r,) = new_runs([T("z", b=True, u=True)], base)
+    assert [c.tag for c in r[0] if isinstance(c.tag, str)] == [qn("w:rFonts"), qn("w:b"), qn("w:sz"), qn("w:u")]
+    only = parse_xml(f'<w:rPr {nsdecls("w")}>{node}</w:rPr>')
+    assert children(new_runs([T("z")], only)[0]) == [qn("w:t")]
+    p = para()
+    for made in new_runs([T("z", b=True, u=True), T("y")], base):
+        p.append(made)
+    assert read(p) == ([T("z", b=True, u=True), T("y")], [])
+
+
 def test_read_does_not_report_the_paragraph_mark():
     inner = ('<w:pPr><w:rPr><w:ins w:id="1" w:author="Clara"/><w:b w:val="0"/>'
              '<w:rFonts w:ascii="Times"/></w:rPr></w:pPr>' + run("a", ARIAL))
@@ -594,6 +647,18 @@ def test_read_runs_split_across_insertions_and_deletions():
              '<w:ins w:id="2" w:author="Clara"><w:r><w:rPr><w:b/></w:rPr><w:t>250</w:t></w:r></w:ins>'
              '<w:r><w:t xml:space="preserve"> euro.</w:t></w:r>')
     assert rd(inner) == ("The fee is <b>250</b> euro.", ["change"])
+
+
+def test_read_conflict_revisions_as_insertion_and_deletion():
+    # Word's co-authoring conflicts: accepted, theirs comes in and mine goes
+    inner = (run("kept ") + f'<w14:conflictIns w:id="1" w:author="Clara">{run("theirs")}</w14:conflictIns>'
+             + '<w14:conflictDel w:id="2" w:author="Clara"><w:r><w:delText>mine</w:delText></w:r>'
+               f'{run("never text", TIMES)}</w14:conflictDel>')
+    assert rd(inner) == ("kept theirs", ["change"])
+    gone_first = (f'<w14:conflictDel w:id="2" w:author="Clara">{run("mine", TIMES)}</w14:conflictDel>'
+                  f'<w14:conflictIns w:id="1" w:author="Clara">{run("theirs", ARIAL)}</w14:conflictIns>')
+    assert rd(gone_first) == ("theirs", ["change"])
+    assert base_properties(para(gone_first)).find(qn("w:rFonts")).get(qn("w:ascii")) == "Arial"
 
 
 def test_read_moves_as_insertion_and_deletion():
@@ -668,9 +733,41 @@ def test_read_page_field_with_any_other_switch_is_a_field_read_as_text(code):
     assert rd(run("Page ") + simple + run(".")) == ("Page xvii.", ["field"])
 
 
-def test_read_a_locked_page_field_is_announced():
-    locked = fld("begin").replace('w:fldCharType="begin"', 'w:fldCharType="begin" w:fldLock="true"')
-    assert rd(locked + instr(" PAGE ") + fld("separate") + run("4") + fld("end")) == ("<page/>", ["other"])
+def with_more(kind, more='w:fldLock="true"', held=""):
+    return f'<w:r><w:fldChar w:fldCharType="{kind}" {more}>{held}</w:fldChar></w:r>'
+
+
+@pytest.mark.parametrize("field", [
+    '<w:fldSimple w:instr=" PAGE " w:fldLock="true"><w:r><w:t>4</w:t></w:r></w:fldSimple>',
+    '<w:fldSimple w:instr=" PAGE " w:dirty="true"><w:r><w:t>4</w:t></w:r></w:fldSimple>',
+    '<w:fldSimple w:instr=" PAGE "><w:fldData>AAAA</w:fldData><w:r><w:t>4</w:t></w:r></w:fldSimple>',
+    with_more("begin") + instr(" PAGE ") + fld("separate") + run("4") + fld("end"),
+    fld("begin") + instr(" PAGE ") + with_more("separate", 'w:dirty="true"') + run("4") + fld("end"),
+    fld("begin") + instr(" PAGE ") + fld("separate") + run("4") + with_more("end"),
+    with_more("begin", "", "<w:fldData>AAAA</w:fldData>") + instr(" PAGE ") + fld("separate") + run("4") + fld("end"),
+])
+def test_read_page_field_in_another_shape_than_the_writers_is_a_field_read_as_text(field):
+    # locked, it would be written back unlocked
+    assert rd(run("p. ") + field) == ("p. 4", ["field"])
+
+
+NUMPAGES_SIMPLE = '<w:fldSimple w:instr=" NUMPAGES "><w:r><w:t>9</w:t></w:r></w:fldSimple>'
+
+
+@pytest.mark.parametrize("field", [
+    fld("begin") + instr(" PAGE ") + fld("separate") + run("3") + complex_field(" NUMPAGES ", "9") + fld("end"),
+    fld("begin") + instr(" PAGE ") + fld("separate") + run("3") + NUMPAGES_SIMPLE + fld("end"),
+    '<w:fldSimple w:instr=" PAGE ">' + run("3") + complex_field(" NUMPAGES ", "9") + "</w:fldSimple>",
+    '<w:fldSimple w:instr=" PAGE ">' + run("3") + NUMPAGES_SIMPLE + "</w:fldSimple>",
+])
+def test_read_page_field_that_holds_another_field_is_a_field_read_as_text(field):
+    assert rd(run("a") + field + run("b")) == ("a3<pages/>b", ["field"])
+
+
+def test_read_page_field_that_holds_another_field_in_its_instruction():
+    inner = (fld("begin") + instr(" PAGE ") + complex_field(" DATE ", "today") + fld("separate") + run("3")
+             + fld("end"))
+    assert rd(inner) == ("3", ["field"])
 
 
 def test_read_complex_page_field_has_the_marks_of_its_begin_run():
@@ -723,11 +820,10 @@ def test_read_field_nested_in_a_result():
     assert rd(with_page) == ("p <page/>", ["field"])
 
 
-def test_read_field_nested_in_a_page_field_is_still_one_piece():
+def test_read_other_field_nested_in_a_page_field():
     inner = (run("a") + fld("begin") + instr(" PAGE ") + fld("separate") + run("1")
              + complex_field(" DATE ", "today") + fld("end") + run("b"))
-    pieces, has = read(para(inner))
-    assert pieces == [T("a"), PAGE, T("b")]
+    assert rd(inner) == ("a1todayb", ["field"])
 
 
 def test_read_field_begun_and_never_ended():
@@ -934,7 +1030,11 @@ GEN_LOOKS = [
     {"rFonts": '<w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/>', "color": '<w:color w:val="1F3864"/>',
      "sz": '<w:sz w:val="28"/>'},
     {"rStyle": '<w:rStyle w:val="Emphasis"/>', "sz": '<w:sz w:val="20"/>'},
+    {"color": '<w:color xmlns:z="relative" w:val="ABCDEF"/>'},      # no canonical XML exists for this one
+    {"color": '<w:color w:val="C00000"/>'},                         # the same properties, other values
+    {"rFonts": '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/>'},
 ]
+SAYS_NOTHING = ["<!--note-->", "<?pi note?>"]
 ODD_MARKS = [
     {"b": '<w:b w:val="0"/>'}, {"i": '<w:i w:val="false"/>'}, {"u": '<w:u w:val="double"/>'},
     {"u": '<w:u w:val="none"/>'}, {"u": '<w:u w:val="single" w:color="FF0000"/>'},
@@ -972,6 +1072,8 @@ def gen_rpr(rng, look):
     if rng.random() < 0.02:
         parts["rPrChange"] = RPR_CHANGE
     inner = "".join(parts[name] for name in GEN_ORDER if name in parts)
+    if rng.random() < 0.05:
+        inner = rng.choice(SAYS_NOTHING) + inner + rng.choice(SAYS_NOTHING)
     return f"<w:rPr>{inner}</w:rPr>" if inner or rng.random() < 0.3 else ""
 
 
@@ -980,8 +1082,9 @@ def gen_rsid(rng):
 
 
 def gen_t(rng):
-    words = "".join(rng.choice(GEN_WORDS) + rng.choice(["", " "]) for _ in range(rng.randint(1, 3)))
-    return f'<w:t xml:space="preserve">{escape(words)}</w:t>'
+    words = [escape(rng.choice(GEN_WORDS) + rng.choice(["", " "])) for _ in range(rng.randint(1, 3))]
+    between = rng.choice(SAYS_NOTHING) if rng.random() < 0.05 else ""
+    return f'<w:t xml:space="preserve">{between.join(words)}</w:t>'
 
 
 def g_text(rng, look):
@@ -1010,16 +1113,23 @@ def g_page_break(rng, look):
 def g_complex(rng, look):
     rpr = gen_rpr(rng, look)
     shown = rpr if rng.random() < 0.85 else gen_rpr(rng, look)
-    return (f'<w:r>{rpr}<w:fldChar w:fldCharType="begin"/></w:r>'
-            f'<w:r>{rpr}<w:instrText xml:space="preserve">{rng.choice(PAGE_CODES)}</w:instrText></w:r>'
+    code = rng.choice(PAGE_CODES + [" PA<!--x-->GE ", r"PAGE<!--x--> \* roman"])
+    locked = ' w:fldLock="true"' if rng.random() < 0.06 else ""
+    data = "<w:fldData>AAAA</w:fldData>" if rng.random() < 0.04 else ""
+    held = rng.choice([g_complex, g_simple, g_date])(rng, look) if rng.random() < 0.15 else ""
+    return (f'<w:r>{rpr}<w:fldChar w:fldCharType="begin"{locked}>{data}</w:fldChar></w:r>'
+            f'<w:r>{rpr}<w:instrText xml:space="preserve">{code}</w:instrText></w:r>'
             f'<w:r>{rpr}<w:fldChar w:fldCharType="separate"/></w:r>'
-            f"<w:r{gen_rsid(rng)}>{shown}<w:t>{rng.randint(1, 40)}</w:t></w:r>"
+            f"<w:r{gen_rsid(rng)}>{shown}<w:t>{rng.randint(1, 40)}</w:t></w:r>{held}"
             f'<w:r>{rpr}<w:fldChar w:fldCharType="end"/></w:r>')
 
 
 def g_simple(rng, look):
     inner = f"<w:r>{gen_rpr(rng, look)}<w:t>{rng.randint(1, 40)}</w:t></w:r>" if rng.random() < 0.8 else ""
-    return f'<w:fldSimple w:instr="{rng.choice(PAGE_CODES)}">{inner}</w:fldSimple>'
+    more = rng.choice([' w:fldLock="true"', ' w:dirty="true"']) if rng.random() < 0.08 else ""
+    data = "<w:fldData>AAAA</w:fldData>" if rng.random() < 0.05 else ""
+    held = rng.choice([g_complex, g_simple, g_date])(rng, look) if rng.random() < 0.15 else ""
+    return f'<w:fldSimple w:instr="{rng.choice(PAGE_CODES)}"{more}>{data}{inner}{held}</w:fldSimple>'
 
 
 def g_date(rng, look):
@@ -1050,6 +1160,16 @@ def g_deleted(rng, look):
             f"<w:delText>gone</w:delText></w:r></w:del>")
 
 
+def g_conflict(rng, look):
+    theirs = f'<w14:conflictIns w:id="11" w:author="Clara">{g_text(rng, look)}</w14:conflictIns>'
+    mine = f'<w14:conflictDel w:id="12" w:author="Clara">{g_text(rng, look)}</w14:conflictDel>'
+    return rng.choice([theirs, mine, mine + theirs])
+
+
+def g_says_nothing(rng, look):
+    return rng.choice(SAYS_NOTHING)
+
+
 def g_comment(rng, look):
     return (f'<w:commentRangeStart w:id="3"/>{g_text(rng, look)}<w:commentRangeEnd w:id="3"/>'
             f'<w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference w:id="3"/></w:r>')
@@ -1069,7 +1189,8 @@ def g_empty_run(rng, look):
 
 FEATURES = [(g_text, 30), (g_mixed, 8), (g_tab, 5), (g_br, 5), (g_page_break, 1.5), (g_complex, 8), (g_simple, 4),
             (g_date, 1.5), (g_hyperlink, 1.5), (g_symbol, 1), (g_hyphen, 1), (g_inserted, 1.5), (g_deleted, 1.5),
-            (g_comment, 1.5), (g_bookmark, 4), (g_proofing, 4), (g_empty_run, 3)]
+            (g_comment, 1.5), (g_bookmark, 4), (g_proofing, 4), (g_empty_run, 3), (g_conflict, 1),
+            (g_says_nothing, 2)]
 
 
 def random_paragraph(rng):
@@ -1085,12 +1206,14 @@ MAY_DIFFER = {qn("w:noProof"), qn("w:lang"), qn("w:rtl")}
 PAGE_CODE = re.compile(r"\s*(PAGE|NUMPAGES)(\s+\\\*\s*MERGEFORMAT)?\s*", re.IGNORECASE)
 
 
+def elements(parent):
+    return [child for child in parent if isinstance(child.tag, str)]
+
+
 def canonical(el):
-    el = copy.deepcopy(el)
-    for node in el.iter():
-        for name in [a for a in node.attrib if a.startswith(W + "rsid") or a == qn("xml:space")]:
-            del node.attrib[name]
-    return etree.tostring(el, method="c14n", exclusive=True, with_tail=False)
+    attributes = sorted((name, value) for name, value in el.attrib.items()
+                        if not name.startswith(W + "rsid") and name != qn("xml:space"))
+    return (el.tag, tuple(attributes), "".join(el.itertext()), tuple(canonical(child) for child in elements(el)))
 
 
 def plainly_on(el):
@@ -1100,7 +1223,7 @@ def plainly_on(el):
 def canonical_properties(r):
     rpr = r.find(qn("w:rPr"))
     out = []
-    for child in rpr if rpr is not None else ():
+    for child in elements(rpr) if rpr is not None else ():
         if child.tag in MAY_DIFFER:
             continue
         if child.tag in (qn("w:b"), qn("w:i")) and plainly_on(child):
@@ -1118,38 +1241,49 @@ def page_field(code):
     return found and found.group(1).upper()
 
 
+def simple_page_field(fld):
+    """The kind of a `w:fldSimple` that is a page field and nothing more: no attribute but its
+    instruction, and inside it only runs that hold text."""
+    only_text = all(r.tag == qn("w:r") and all(held.tag in (qn("w:rPr"), qn("w:t")) for held in elements(r))
+                    for r in elements(fld))
+    return list(fld.attrib) == [qn("w:instr")] and only_text and page_field(fld.get(qn("w:instr")))
+
+
 def run_level(p):
     """The paragraph as a flat list of (run properties, content), one entry per thing a run holds."""
     out = []
-    for child in p:
+    for child in elements(p):
         if child.tag in CARRIES_NO_LOOK:
             continue
         if child.tag == qn("w:r"):
             properties = canonical_properties(child)
-            for held in child:
+            for held in elements(child):
+                said = "".join(held.itertext())
                 if held.tag == qn("w:t"):
-                    out.extend([(properties, ("text", held.text))] if held.text else [])
+                    out.extend([(properties, ("text", said))] if said else [])
                 elif held.tag == qn("w:tab"):
                     out.append((properties, ("tab",)))
                 elif held.tag == qn("w:br") and dict(held.attrib) in ({}, {qn("w:type"): "textWrapping"}):
                     out.append((properties, ("br",)))
-                elif held.tag == qn("w:fldChar") and list(held.attrib) == [qn("w:fldCharType")] and not len(held):
+                elif (held.tag == qn("w:fldChar") and list(held.attrib) == [qn("w:fldCharType")]
+                      and not elements(held)):
                     out.append((properties, ("fldChar", held.get(qn("w:fldCharType")))))
                 elif held.tag == qn("w:instrText"):
-                    out.append((properties, ("instruction", held.text or "")))
+                    out.append((properties, ("instruction", said)))
                 elif held.tag not in (qn("w:rPr"), qn("w:lastRenderedPageBreak")):
                     out.append((properties, ("as it is", canonical(held))))
-        elif child.tag == qn("w:fldSimple") and page_field(child.get(qn("w:instr"))):
-            inside = frozenset(canonical_properties(r) for r in child.iter(qn("w:r"))) or frozenset([()])
-            out.append((inside, ("field", page_field(child.get(qn("w:instr"))))))
+        elif child.tag == qn("w:fldSimple") and simple_page_field(child):
+            inside = frozenset(canonical_properties(r) for r in elements(child)) or frozenset([()])
+            out.append((inside, ("field", simple_page_field(child))))
         else:
             out.append(((), ("as it is", canonical(child))))
     return out
 
 
 def same_runs(p):
-    """What must not change: `run_level` with each complete page field as one entry (the properties of
-    all its runs, its kind) and adjacent text of equal properties joined."""
+    """What must not change: `run_level` with each page field that is complete and holds nothing but its
+    own runs as one entry (the properties of all its runs, its kind), and adjacent text of equal
+    properties joined."""
     flat, out, at = run_level(p), [], 0
     while at < len(flat):
         properties, content = flat[at]
@@ -1158,7 +1292,8 @@ def same_runs(p):
             whole = flat[at:ends[0] + 1]
             shown = next((k for k, (_, c) in enumerate(whole) if c == ("fldChar", "separate")), len(whole))
             kind = page_field("".join(c[1] for _, c in whole[:shown] if c[0] == "instruction"))
-            if kind and ("fldChar", "begin") not in [c for _, c in whole[1:]]:
+            its_own = all(c[0] in ("fldChar", "instruction", "text", "tab", "br") for _, c in whole)
+            if kind and its_own and ("fldChar", "begin") not in [c for _, c in whole[1:]]:
                 out.append((frozenset(properties for properties, _ in whole), ("field", kind)))
                 at = ends[0] + 1
                 continue
@@ -1231,6 +1366,17 @@ def test_same_runs_tells_paragraphs_apart():
     assert same_runs(para(bold_field)) != same_runs(para(complex_field(r" PAGE \* roman ", "7", "<w:b/>")))
     assert same_runs(para(bold_field)) != same_runs(para(
         fld("begin", "<w:b/>") + instr(" PAGE ", "<w:b/>") + fld("separate") + run("7") + fld("end", "<w:b/>")))
+    locked = bold_field.replace('w:fldCharType="begin"', 'w:fldCharType="begin" w:fldLock="true"')
+    assert same_runs(para(bold_field)) != same_runs(para(locked))
+    holding = bold_field.replace("7</w:t></w:r>", "7</w:t></w:r>" + NUMPAGES_SIMPLE)
+    assert same_runs(para(bold_field)) != same_runs(para(holding))
+    simple = '<w:fldSimple w:instr=" PAGE "{}><w:r><w:rPr><w:b/></w:rPr><w:t>1</w:t></w:r>{}</w:fldSimple>'
+    assert same_runs(para(bold_field)) == same_runs(para(simple.format("", "")))
+    assert same_runs(para(bold_field)) != same_runs(para(simple.format(' w:fldLock="true"', "")))
+    assert same_runs(para(bold_field)) != same_runs(para(simple.format("", NUMPAGES_SIMPLE)))
+    assert same_runs(para(bold_field)) != same_runs(para(simple.format("", "<w:fldData>AAAA</w:fldData>")))
+    assert same_runs(para("<w:r><w:rPr><!--n--></w:rPr><w:t>a<!--n--> b</w:t></w:r><?pi n?>")) == same_runs(
+        para(plain_text))
 
 
 def test_module_exposes_the_contract():

@@ -24,7 +24,6 @@ from itertools import groupby
 
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from lxml import etree
 
 from refusal import Refused
 from wml import W_SDT, W_SDT_CONTENT, W_VAL, on_off
@@ -194,13 +193,13 @@ W_RPR_CHANGE = qn("w:rPrChange")
 W_TAB, W_PTAB, W_BR, W_CR = qn("w:tab"), qn("w:ptab"), qn("w:br"), qn("w:cr")
 W_NO_BREAK_HYPHEN, W_SYM = qn("w:noBreakHyphen"), qn("w:sym")
 W_FLD_CHAR, W_FLD_CHAR_TYPE, W_INSTR_TEXT = qn("w:fldChar"), qn("w:fldCharType"), qn("w:instrText")
-W_FLD_SIMPLE, W_INSTR = qn("w:fldSimple"), qn("w:instr")
+W_FLD_SIMPLE, W_INSTR, W_FLD_DATA = qn("w:fldSimple"), qn("w:instr"), qn("w:fldData")
 W_HYPERLINK, W_COMMENT_REFERENCE, W_TYPE = qn("w:hyperlink"), qn("w:commentReference"), qn("w:type")
 XML_SPACE = qn("xml:space")
 
 _HAS = ("link", "field", "image", "comment", "change", "footnote", "page_break", "formatting", "other")
-_INSERTED = {qn("w:ins"), qn("w:moveTo")}
-_DELETED = {qn("w:del"), qn("w:moveFrom")}
+_INSERTED = {qn("w:ins"), qn("w:moveTo"), qn("w14:conflictIns")}
+_DELETED = {qn("w:del"), qn("w:moveFrom"), qn("w14:conflictDel")}
 _MOVE_RANGE = {qn("w:moveFromRangeStart"), qn("w:moveFromRangeEnd"), qn("w:moveToRangeStart"),
                qn("w:moveToRangeEnd")}
 _LOOKED_THROUGH = {qn("w:smartTag"), qn("w:customXml"), qn("w:bdo"), qn("w:dir")}
@@ -209,23 +208,24 @@ _PICTURE = (qn("w:drawing"), qn("w:pict"), qn("w:object"))
 _NOTE_REFERENCE = {qn("w:footnoteReference"), qn("w:endnoteReference")}
 # what carries nothing a rewrite could lose; the properties of a wrapper go with the wrapper, which is announced
 _NOTHING = {W_PPR, qn("w:bookmarkStart"), qn("w:bookmarkEnd"), qn("w:proofErr"), qn("w:permStart"),
-            qn("w:permEnd"), qn("w:smartTagPr"), qn("w:customXmlPr"), qn("w:fldData")}
+            qn("w:permEnd"), qn("w:smartTagPr"), qn("w:customXmlPr"), W_FLD_DATA}
 _NOTHING_IN_RUN = {W_RPR, qn("w:lastRenderedPageBreak")}
 # what two runs may differ in and still count as looking the same once the four marks are written back
 _NOT_COMPARED = {W_B, W_B_CS, W_I, W_I_CS, W_U, W_HIGHLIGHT, qn("w:rtl"), qn("w:lang"), qn("w:noProof"),
                  W_RPR_CHANGE}
 _PAGE_FIELDS = {"PAGE": "page", "NUMPAGES": "pages"}
 _XML_SPACES = " \t\r\n"
-_NO_LOOK = (_NO_MARKS, b"", False)
+_NO_LOOK = (_NO_MARKS, (), False)
 
 
-@dataclass
+@dataclass(eq=False)
 class _Field:
-    """A complex field that has begun and not yet ended."""
+    """A field that has begun and not yet ended."""
     start: int                  # how many pieces had been read when it began
     looks: list                 # the look of every run from its begin on
     code: list[str] = field(default_factory=list)
     in_result: bool = False     # past its `separate`: what follows is shown, not instruction
+    plain: bool = True          # nothing but what the writer writes: no attribute more, no field inside
 
 
 @dataclass
@@ -262,10 +262,20 @@ def _looks_differ(p, reading: _Reading) -> bool:
     return len(others) > 1 or any(odd for _, _, odd in reading.read)
 
 
+def _elements(parent) -> list:
+    """The child elements: comments and processing instructions, which say nothing, are passed over."""
+    return [child for child in parent if isinstance(child.tag, str)]
+
+
+def _said(el) -> str:
+    """The text of a ``w:t`` or ``w:instrText``, whole also when a comment stands in it."""
+    return "".join(el.itertext())
+
+
 def _walk(container, reading: _Reading) -> None:
-    for child in container:
+    for child in _elements(container):
         tag = child.tag
-        if not isinstance(tag, str) or tag in _NOTHING:
+        if tag in _NOTHING:
             continue
         if tag == W_R:
             _run(child, reading)
@@ -300,9 +310,9 @@ def _run(r, reading: _Reading) -> None:
         reading.has.add("change")
     for open_field in reading.fields:
         open_field.looks.append(look)
-    for child in r:
+    for child in _elements(r):
         tag = child.tag
-        if not isinstance(tag, str) or tag in _NOTHING_IN_RUN:
+        if tag in _NOTHING_IN_RUN:
             continue
         if tag == W_T:
             _text(child, look, reading)
@@ -323,7 +333,7 @@ def _run(r, reading: _Reading) -> None:
         elif tag == W_FLD_CHAR:
             _field_char(child, look, reading)
         elif tag == W_INSTR_TEXT and reading.fields and not reading.fields[-1].in_result:
-            reading.fields[-1].code.append(child.text or "")
+            reading.fields[-1].code.append(_said(child))
         else:
             _unknown(child, reading)
             if tag == W_CR:
@@ -343,7 +353,7 @@ def _unknown(el, reading: _Reading) -> None:
 
 
 def _look(r) -> tuple:
-    """A run's four marks, its other properties as canonical XML, and whether it sets bold, italic,
+    """A run's four marks, its other properties as what they say, and whether it sets bold, italic,
     underline or highlight in a shape that is not the writer's (off, another underline or highlight, an
     attribute more, a complex-script twin that does not follow)."""
     rpr = r.find(W_RPR)
@@ -354,9 +364,14 @@ def _look(r) -> tuple:
     twins = ((b_cs, marks[0]), (i_cs, marks[1]))
     odd = (any(el is not None and not on for el, on in zip((b, i, u, highlight), marks))
            or any(twin is not None and not (on and _is_on(twin)) for twin, on in twins))
-    others = b"".join(etree.tostring(child, method="c14n", exclusive=True, with_tail=False)
-                      for child in rpr if child.tag not in _NOT_COMPARED)
+    others = tuple(_shape(child) for child in _elements(rpr) if child.tag not in _NOT_COMPARED)
     return marks, others, odd
+
+
+def _shape(el) -> tuple:
+    """An element as what it says (name, attributes, text, child elements), however it is written."""
+    return (el.tag, tuple(sorted(el.attrib.items())), (el.text or "").strip(),
+            tuple(_shape(child) for child in _elements(el)))
 
 
 def _is_on(el) -> bool:
@@ -377,7 +392,7 @@ def _say(reading: _Reading, kind: str, look: tuple, text: str = "") -> None:
 def _text(t, look: tuple, reading: _Reading) -> None:
     # As Word shows it: without xml:space="preserve" the outer white space is dropped and a tab inside is
     # a space; a newline is a space either way.
-    text = t.text or ""
+    text = _said(t)
     if t.get(XML_SPACE) != "preserve":
         text = text.strip(_XML_SPACES).replace("\t", " ")
     if any(ch in text for ch in "\t\r\n"):
@@ -391,47 +406,53 @@ def _text(t, look: tuple, reading: _Reading) -> None:
 
 def _field_char(fld_char, look: tuple, reading: _Reading) -> None:
     kind = fld_char.get(W_FLD_CHAR_TYPE)
-    if len(fld_char) or set(fld_char.attrib) - {W_FLD_CHAR_TYPE}:
-        reading.has.add("other")    # a locked field, a form field
+    as_written = not _elements(fld_char) and not set(fld_char.attrib) - {W_FLD_CHAR_TYPE}   # not locked, no data
     if kind == "begin":
-        reading.fields.append(_Field(start=len(reading.read), looks=[look]))
+        _holds_a_field(reading)
+        reading.fields.append(_Field(start=len(reading.read), looks=[look], plain=as_written))
     elif not reading.fields:
         reading.has.add("field")    # the rest of a field that began in an earlier paragraph
-    elif kind == "separate":
-        reading.fields[-1].in_result = True
-    elif kind == "end":
-        ended = reading.fields.pop()
-        page_kind = _page_kind("".join(ended.code))
-        if page_kind is None:
-            reading.has.add("field")
-        else:
-            del reading.read[ended.start:]      # its cached result is not text
-            _say_field(reading, page_kind, ended.looks)
+    else:
+        reading.fields[-1].plain &= as_written
+        if kind == "separate":
+            reading.fields[-1].in_result = True
+        elif kind == "end":
+            _end_field(reading.fields.pop(), reading)
 
 
 def _simple_field(fld, reading: _Reading) -> None:
-    page_kind = _page_kind(fld.get(W_INSTR) or "")
-    if page_kind is None:
-        reading.has.add("field")
-        _walk(fld, reading)
-        return
-    # Read like a complex field in its result, so that whatever its content holds is announced the same way.
+    """Read like a complex field in its result, so that both kinds are judged and announced alike."""
+    _holds_a_field(reading)
+    as_written = not set(fld.attrib) - {W_INSTR} and fld.find(W_FLD_DATA) is None
+    inside = _Field(start=len(reading.read), looks=[], code=[fld.get(W_INSTR) or ""], in_result=True,
+                    plain=as_written)
     depth = len(reading.fields)
-    inside = _Field(start=len(reading.read), looks=[], in_result=True)
     reading.fields.append(inside)
     _walk(fld, reading)
-    if len(reading.fields) != depth + 1:
-        reading.has.add("field")    # a complex field begins or ends inside it and not with it
-    del reading.fields[depth:]
-    del reading.read[inside.start:]
-    _say_field(reading, page_kind, inside.looks or [_NO_LOOK])
+    if reading.fields[depth:] == [inside]:
+        _end_field(reading.fields.pop(), reading)
+    else:   # a complex field begins or ends inside it and not with it
+        del reading.fields[depth:]
+        reading.has.add("field")
 
 
-def _say_field(reading: _Reading, page_kind: str, looks: list) -> None:
-    """A whole PAGE or NUMPAGES field as one piece with the marks of its first run; odd when its runs do
-    not all look the same, because it is written back as runs that do."""
-    marks, others, _ = looks[0]
-    uneven = any(look != (marks, others, False) for look in looks)
+def _holds_a_field(reading: _Reading) -> None:
+    for open_field in reading.fields:
+        open_field.plain = False
+
+
+def _end_field(ended: _Field, reading: _Reading) -> None:
+    """A complete field: one page or page-count piece when it is one in the writer's shape (its cached
+    result is then not text), else another field, whose result has been read as text."""
+    page_kind = _page_kind("".join(ended.code)) if ended.plain else None
+    if page_kind is None:
+        reading.has.add("field")
+        return
+    del reading.read[ended.start:]
+    # The marks of its first run; odd when its runs do not all look the same, because it is written back
+    # as runs that do.
+    marks, others, _ = ended.looks[0] if ended.looks else _NO_LOOK
+    uneven = any(look != (marks, others, False) for look in ended.looks)
     _say(reading, page_kind, (marks, others, uneven))
 
 
@@ -494,12 +515,12 @@ def _properties(piece: Piece, base_rpr):
             for old in rpr.findall(qn(name)):
                 rpr.remove(old)
             _insert_in_order(rpr, OxmlElement(name, attrs={W_VAL: val} if val else None))
-    return rpr if len(rpr) else None
+    return rpr if _elements(rpr) else None
 
 
 def _insert_in_order(rpr, el) -> None:
     before = _RPR_ORDER[:_RPR_ORDER.index(el.tag) + 1]
-    for child in rpr:
+    for child in _elements(rpr):
         if child.tag not in before:     # later in the schema, or an extension, which comes after all
             child.addprevious(el)
             return
@@ -529,13 +550,13 @@ def base_properties(p):
     base = copy.deepcopy(rpr)
     base.tail = None
     for child in list(base):
-        if child.tag in _NOT_KEPT:
+        if not isinstance(child.tag, str) or child.tag in _NOT_KEPT:
             base.remove(child)
     return base if len(base) else None
 
 
 def _first_run(container):
-    for child in container:
+    for child in _elements(container):
         if child.tag == W_R:
             return child
         if child.tag not in _DELETED and child.tag != W_PPR:

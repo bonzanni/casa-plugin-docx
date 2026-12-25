@@ -1,0 +1,84 @@
+"""Small shared helpers over the WordprocessingML element tree (lxml elements as python-docx parses them).
+
+Everything that walks a document walks it here, the same way: the paragraphs and tables the file really
+has, in document order, each once. python-docx's own table grid is never used for this (it gives a merged
+cell once per column it spans).
+"""
+from __future__ import annotations
+
+from typing import Iterator
+
+from docx.oxml.ns import qn
+
+W_P, W_TBL, W_TR, W_TC = qn("w:p"), qn("w:tbl"), qn("w:tr"), qn("w:tc")
+W_SDT, W_SDT_CONTENT = qn("w:sdt"), qn("w:sdtContent")
+W_VAL = qn("w:val")
+
+
+def on_off(el) -> bool:
+    """The value of an on/off element (``w:b``, ``w:isLgl`` ...): absent element is off; present with no
+    ``w:val``, or with ``1``, ``true`` or ``on``, is on."""
+    if el is None:
+        return False
+    val = el.get(W_VAL)
+    return val is None or val in ("1", "true", "on")
+
+
+def block_children(container) -> Iterator:
+    """The paragraphs and tables directly in ``container`` (a body, a cell, a header ...), in order, looking
+    through block-level content controls (``w:sdt``)."""
+    for child in container:
+        if child.tag in (W_P, W_TBL):
+            yield child
+        elif child.tag == W_SDT:
+            content = child.find(W_SDT_CONTENT)
+            if content is not None:
+                yield from block_children(content)
+
+
+def table_cells(tbl) -> Iterator[list]:
+    """The rows of a table as lists of the cells (``w:tc``) the file really has, looking through row- and
+    cell-level content controls."""
+    for row in tbl:
+        if row.tag == W_TR:
+            yield list(_cells(row))
+        elif row.tag == W_SDT:
+            content = row.find(W_SDT_CONTENT)
+            if content is not None:
+                yield from table_cells(content)
+
+
+def _cells(row) -> Iterator:
+    for cell in row:
+        if cell.tag == W_TC:
+            yield cell
+        elif cell.tag == W_SDT:
+            content = cell.find(W_SDT_CONTENT)
+            if content is not None:
+                yield from _cells(content)
+
+
+def paragraphs(container) -> Iterator:
+    """Every paragraph in ``container`` in document order, each once: through tables (nested ones too) and
+    content controls."""
+    for block in block_children(container):
+        if block.tag == W_P:
+            yield block
+        else:
+            for row in table_cells(block):
+                for cell in row:
+                    yield from paragraphs(cell)
+
+
+def mark_change(p) -> str | None:
+    """Whether the paragraph's mark is a tracked change: ``"deleted"``, ``"inserted"`` or None. A mark that
+    is both inserted and deleted counts as deleted."""
+    ppr = p.find(qn("w:pPr"))
+    rpr = None if ppr is None else ppr.find(qn("w:rPr"))
+    if rpr is None:
+        return None
+    if rpr.find(qn("w:del")) is not None:
+        return "deleted"
+    if rpr.find(qn("w:ins")) is not None:
+        return "inserted"
+    return None

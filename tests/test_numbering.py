@@ -199,3 +199,27 @@ def test_the_reading_gives_patterns_that_define_the_same_list():
     reader = Numbering(root, None)
     assert reader.lists() == {"clauses": patterns}
     assert add_definition(root, "clauses", reader.lists()["clauses"]) == aid
+
+
+def test_bad_numbers_in_a_file_do_not_stop_the_reading():
+    doc = docx.Document(io.BytesIO(corpus.build(corpus.CASES["legal_up_and_down"])))
+    root = doc.part.numbering_part.element
+    for tag in ("w:start", "w:lvlRestart"):
+        for el in list(root.iter(qn(tag)))[:2]:
+            el.set(wml.W_VAL, "bad")
+    next(root.iter(qn("w:lvl"))).attrib.pop(qn("w:ilvl"))
+    root.append(parse_xml(f'<w:num {corpus.W} w:numId="x"><w:abstractNumId w:val="y"/></w:num>'))
+    paragraphs = list(wml.paragraphs(doc.element.body))
+    paragraphs[0].pPr.numPr.numId.set(wml.W_VAL, "bad")
+    paragraphs[1].pPr.numPr.ilvl.set(wml.W_VAL, "bad")
+    results = Numbering(root, doc.styles.element).compute(paragraphs)
+    assert len(results) == len(paragraphs) and not results[0].numbered
+
+
+def test_a_name_two_lists_share_is_refused():
+    root = parse_xml(f'<w:numbering {corpus.W}/>')
+    for i in (90, 91):
+        root.append(parse_xml(corpus.abstract(i, [corpus.lvl(0)], "same")))
+    with pytest.raises(Refused) as exc:
+        add_definition(root, "same", ["1."])
+    assert "list-90" in exc.value.reason and "list-91" in exc.value.reason

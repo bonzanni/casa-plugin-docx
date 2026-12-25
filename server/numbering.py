@@ -63,8 +63,12 @@ def _val(parent, tag, default=None):
     return default if child is None else child.get(wml.W_VAL, default)
 
 
-def _integer(value):
-    return None if value is None else int(value)
+def _integer(value, default=None):
+    """A file from outside may hold anything in a numeric attribute; a bad one counts as absent."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
 
 
 def _num_pr(element):
@@ -83,15 +87,20 @@ class _Level:
 
 
 def _level(el, i):
-    return _Level(int(_val(el, "start", 0)), _val(el, "numFmt", "decimal"),
-                  _val(el, "lvlText", ""), int(_val(el, "lvlRestart", i)),
+    return _Level(_integer(_val(el, "start"), 0), _val(el, "numFmt", "decimal"),
+                  _val(el, "lvlText", ""), _integer(_val(el, "lvlRestart"), i),
                   wml.on_off(el.find(qn("w:isLgl"))), _val(el, "pStyle"))
 
 
 def _indexed(root, tag, attr):
     if root is None:
         return {}
-    return {int(el.get(qn("w:" + attr))): el for el in root.findall(qn("w:" + tag))}
+    found = {}
+    for el in root.findall(qn("w:" + tag)):
+        key = _integer(el.get(qn("w:" + attr)))
+        if key is not None:
+            found.setdefault(key, el)
+    return found
 
 
 def _roman(n):
@@ -247,7 +256,7 @@ class Numbering:
                     self._overridden.add((nid, i))
                 start = _val(override, "startOverride")
                 if start is not None:
-                    self._starts[nid, i] = levels[i].start if full is not None else int(start)
+                    self._starts[nid, i] = levels[i].start if full is not None else _integer(start, 0)
 
     def name_of(self, abstract_id: int) -> str:
         return self._names[abstract_id]
@@ -331,6 +340,10 @@ def add_definition(numbering_el, name: str, patterns: list[str]) -> int:
         raise Refused(f"List name {name!r} is reserved. Choose another name.")
     levels = parse_patterns(patterns)
     definitions = _indexed(numbering_el, "abstractNum", "abstractNumId")
+    same = [aid for aid, definition in definitions.items() if _val(definition, "name") == name]
+    if len(same) > 1:
+        raise Refused(f"This file has {len(same)} lists named {name!r}; they read as "
+                      + ", ".join(f"list-{aid}" for aid in same) + ". Use one of those names, or another name.")
     for aid, definition in definitions.items():
         if _val(definition, "name") != name:
             continue
@@ -384,7 +397,7 @@ def num_for(numbering_el, abstract_id: int, *, restart_level: int | None = None)
             raise Refused(f"Cannot resolve level {restart_level + 1} of list {abstract_id}. "
                           "Choose a defined level or omit the restart.")
         override = _element("lvlOverride", ilvl=restart_level)
-        override.append(_element("startOverride", val=_val(level, "start", 0)))
+        override.append(_element("startOverride", val=_integer(_val(level, "start"), 0)))
         num.append(override)
     _insert(numbering_el, num, (qn("w:numIdMacAtCleanup"),))
     return nid

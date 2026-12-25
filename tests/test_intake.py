@@ -110,6 +110,15 @@ def test_a_repeated_entry_name(twin):
     assert "twice" in reason and twin in reason
 
 
+@pytest.mark.parametrize("name", ["/word/x.bin", "word\\x.bin", "word//x.bin", "../x.bin", "word/../x.bin", "word/.."])
+def test_an_entry_name_no_word_file_has(name):
+    assert "holds an entry with a name no Word file has" in refusal_of(rezip(simple_docx(), {name: b"x"}))
+
+
+def test_directory_entries_and_dots_within_a_name_pass():
+    intake.check(rezip(simple_docx(), {"word/": b"", "word/a..b.bin": b"x"}))
+
+
 def test_an_encrypted_entry():
     assert "encrypted" in refusal_of(patched_central(simple_docx(), MAIN, 8, struct.pack("<H", 1)))
 

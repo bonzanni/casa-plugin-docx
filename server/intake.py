@@ -149,6 +149,8 @@ def _check_directory(infos: list[zipfile.ZipInfo]) -> dict[str, zipfile.ZipInfo]
     seen: set[str] = set()
     for info in infos:
         name = info.filename
+        if not info.is_dir() and ("\\" in name or not {"", ".."}.isdisjoint(name.split("/"))):
+            raise Refused(f"The file holds an entry with a name no Word file has ({name}); {_SAVE_AS} by Word.")
         if name.lower() in seen:       # part names differ by more than case
             raise Refused(f"The file is damaged: it holds the part {name} twice.")
         if info.flag_bits & _ENCRYPTED:

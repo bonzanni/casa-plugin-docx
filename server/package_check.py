@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import io
 import posixpath
+import re
 import zipfile
 import zlib
 from typing import Iterator
@@ -33,7 +34,8 @@ _UNREADABLE = (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, OS
 _W_ID, _W_VAL, _R_ID = qn("w:id"), qn("w:val"), qn("r:id")
 
 _STYLE_USES = {qn("w:pStyle"): "paragraph", qn("w:rStyle"): "character", qn("w:tblStyle"): "table"}
-_REFERENCES = {qn("w:headerReference"): "header", qn("w:footerReference"): "footer"}
+_REFERENCES = {qn("w:headerReference"): ("header", qn("w:hdr")), qn("w:footerReference"): ("footer", qn("w:ftr"))}
+_DECIMAL = re.compile(r"([+-]?)([0-9]+)", re.ASCII)
 _COMMENT_MARKS = {qn(f"w:{n}") for n in ("commentRangeStart", "commentRangeEnd", "commentReference")}
 _CHANGES = {qn(f"w:{n}") for n in (
     "ins", "del", "moveFrom", "moveTo", "rPrChange", "pPrChange", "sectPrChange", "tblPrChange", "tblGridChange",
@@ -89,7 +91,7 @@ def _package_faults(parts: dict[str, bytes]) -> Iterator[str]:
                for kind in ("styles", "numbering", "comments", "header", "footer")}
     names = [main, *related["header"], *related["footer"]]
     yield from _style_and_number_faults(trees, related, names)
-    yield from _reference_faults(main, trees[main], rels.get(main, {}))
+    yield from _reference_faults(main, trees, rels.get(main, {}))
     yield from _comment_and_change_faults(trees, related, names)
     body = trees[main].find(qn("w:body"))
     if body is None or not len(body) or body[-1].tag != qn("w:sectPr"):
@@ -183,17 +185,28 @@ def _target_faults(rels: dict, parts: dict[str, bytes]) -> Iterator[str]:
                        "the package.")
 
 
-def _reference_faults(name: str, main, rels: dict) -> Iterator[str]:
-    for el in main.iter(*_REFERENCES):
-        kind = _REFERENCES[el.tag]
-        if rels.get(el.get(_R_ID), (None, None))[0] != f"{_R}/{kind}":
-            yield f"A section of {name} names a {kind} ({el.get(_R_ID)}) that is not in the package."
+def _reference_faults(name: str, trees: dict, rels: dict) -> Iterator[str]:
+    for el in trees[name].iter(*_REFERENCES):
+        kind, root = _REFERENCES[el.tag]
+        reltype, target = rels.get(el.get(_R_ID), (None, None))
+        if reltype != f"{_R}/{kind}" or target not in trees or trees[target].tag != root:
+            yield f"A section of {name} names a {kind} ({el.get(_R_ID)}) that is not a {kind} part of the package."
 
 
 # -- styles, numbers, comments ----------------------------------------------
 
-def _ids(trees: dict, names: list[str], tag: str, attribute: str) -> list[str]:
-    return [el.get(attribute) for name in names for el in trees[name].iter(qn(tag))]
+def _number(value: str | None) -> str | None:
+    """An id as Word compares it: a decimal number in its shortest form (``01`` is ``1``), anything
+    else as it stands."""
+    match = _DECIMAL.fullmatch((value or "").strip())
+    if match is None:
+        return value
+    sign, digits = match[1], match[2].lstrip("0") or "0"
+    return "-" + digits if sign == "-" and digits != "0" else digits
+
+
+def _ids(trees: dict, names: list[str], tag: str, attribute: str) -> list[str | None]:
+    return [_number(el.get(attribute)) for name in names for el in trees[name].iter(qn(tag))]
 
 
 def _style_and_number_faults(trees: dict, related: dict, names: list[str]) -> Iterator[str]:
@@ -202,7 +215,8 @@ def _style_and_number_faults(trees: dict, related: dict, names: list[str]) -> It
     nums = set(_ids(trees, related["numbering"], "w:num", qn("w:numId")))
     for name in names:
         for el in trees[name].iter(*_STYLE_USES, qn("w:numId")):
-            value, kind = el.get(_W_VAL), _STYLE_USES.get(el.tag)
+            kind = _STYLE_USES.get(el.tag)
+            value = el.get(_W_VAL) if kind else _number(el.get(_W_VAL))
             if kind is not None and (kind, value) not in styles:
                 yield f"{name} uses the {kind} style {value}, which the file does not have."
             elif kind is None and value != "0" and value not in nums:
@@ -211,9 +225,9 @@ def _style_and_number_faults(trees: dict, related: dict, names: list[str]) -> It
     for name in related["numbering"]:
         for num in trees[name].iter(qn("w:num")):
             link = num.find(qn("w:abstractNumId"))
-            value = None if link is None else link.get(_W_VAL)
+            value = None if link is None else _number(link.get(_W_VAL))
             if value not in definitions:
-                yield (f"The list w:num {num.get(qn('w:numId'))} of {name} names the definition {value}, which the "
+                yield (f"The list w:num {_number(num.get(qn('w:numId')))} of {name} names the definition {value}, which the "
                        "file does not have.")
 
 
@@ -223,10 +237,11 @@ def _comment_and_change_faults(trees: dict, related: dict, names: list[str]) -> 
     comments = set(_ids(trees, related["comments"], "w:comment", _W_ID))
     for name in names:
         for el in trees[name].iter(*_COMMENT_MARKS):
-            if el.get(_W_ID) not in comments:
-                yield f"{name} marks the comment {el.get(_W_ID)}, which the file does not have."
+            comment = _number(el.get(_W_ID))
+            if comment not in comments:
+                yield f"{name} marks the comment {comment}, which the file does not have."
         # Word writes a text box twice, the second time as a fallback for old readers, with the same ids.
-        yield from _repeated([el.get(_W_ID) for el in trees[name].iter(*_CHANGES)
+        yield from _repeated([_number(el.get(_W_ID)) for el in trees[name].iter(*_CHANGES)
                               if next(el.iterancestors(_FALLBACK), None) is None], "tracked change id", name)
 
 

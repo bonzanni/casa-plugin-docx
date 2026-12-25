@@ -1,4 +1,5 @@
 import io
+import time
 import zipfile
 
 import docx
@@ -288,3 +289,68 @@ def test_a_file_that_does_not_open_fails_whatever_the_baseline(monkeypatch):
     with pytest.raises(CheckFailed) as e:
         package_check.check(data, baseline=data)
     assert "open" in e.value.what
+
+
+# -- what a header reference leads to, and ids as numbers --------------------
+
+HEADER_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header"
+
+
+@pytest.mark.parametrize("target", ['Target="styles.xml"', 'Target="footer9.xml"', 'Target="gone.xml"',
+                                    'Target="https://example.com/h.xml" TargetMode="External"'],
+                         ids=["styles", "footer", "missing", "external"])
+def test_a_header_reference_must_lead_to_a_header_part(target):
+    document = docx.Document(io.BytesIO(with_header()))
+    document.sections[0].footer.paragraphs[0].text = "Foot"
+    data = saved(document)
+    rels = parts_of(data)[RELS]
+    r_id = document.sections[0]._sectPr.find(qn("w:headerReference")).get(qn("r:id"))
+    footer = next(r for r in document.part.rels.values() if r.reltype.endswith("/footer")).target_ref
+    old = next(piece for piece in rels.split(b"<Relationship ") if f'Id="{r_id}"'.encode() in piece)
+    new = f'Id="{r_id}" Type="{HEADER_TYPE}" {target.replace("footer9.xml", footer)}/>'.encode()
+    found = package_check.faults(rezip(data, {RELS: rels.replace(old[:old.index(b"/>") + 2], new)}))
+    assert any(MAIN in what and f"header ({r_id})" in what for what in found), found
+
+
+def test_a_footer_reference_must_lead_to_a_footer_part():
+    document = docx.Document()
+    document.sections[0].footer.paragraphs[0].text = "Foot"
+    data = saved(document)
+    package_check.check(data)
+    root = parts_of(data)["word/footer1.xml"].replace(b"<w:ftr", b"<w:hdr").replace(b"</w:ftr", b"</w:hdr")
+    assert "footer (" in failure_of(rezip(data, {"word/footer1.xml": root}))
+
+
+@pytest.mark.parametrize("number", ["00", "01", "+1"])
+def test_list_numbers_are_compared_as_numbers(number):
+    package_check.check(with_ppr(f'<w:numPr><w:numId w:val="{number}"/></w:numPr>'))
+
+
+def test_a_definition_is_found_by_its_number():
+    document = docx.Document()
+    numbering = document.part.numbering_part.element
+    first = numbering.find(qn("w:abstractNum")).get(qn("w:abstractNumId"))
+    numbering.append(parse_xml(f'<w:num {W} w:numId="77"><w:abstractNumId w:val="00{first}"/></w:num>'))
+    package_check.check(saved(document))
+
+
+def test_comment_ids_are_compared_as_numbers():
+    data = marked_docx()
+    package_check.check(swapped(data, MAIN, b'<w:commentReference w:id="0"', b'<w:commentReference w:id="00"'))
+    comments = parts_of(data)["word/comments.xml"]
+    one = comments[comments.index(b"<w:comment "):comments.index(b"</w:comment>") + len(b"</w:comment>")]
+    twice = comments.replace(one, one + one.replace(b'w:id="0"', b'w:id="00"'))
+    assert "comment id 0 " in failure_of(rezip(data, {"word/comments.xml": twice}))
+
+
+def test_change_ids_are_compared_as_numbers_and_other_ids_as_text():
+    data = marked_docx()
+    assert "tracked change id 101 " in failure_of(swapped(data, MAIN, b'w:id="102"', b'w:id="0101"'))
+    package_check.check(swapped(data, MAIN, b'w:id="102"', b'w:id="x101"'))
+    package_check.check(swapped(data, MAIN, b'w:id="102"', b'w:id="' + b"9" * 5000 + b'"'))
+
+
+def test_a_very_long_id_is_compared_in_no_time():
+    start = time.perf_counter()
+    package_check.check(swapped(marked_docx(), MAIN, b'w:id="102"', b'w:id="' + b"0" * 1_000_000 + b'x"'))
+    assert time.perf_counter() - start < 5

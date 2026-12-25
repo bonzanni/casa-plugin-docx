@@ -35,6 +35,7 @@ from docx.text.paragraph import Paragraph
 
 import default_base
 import inline
+import wml
 from numbering import PRESETS, Numbering, add_definition, num_for
 from refusal import Refused
 
@@ -48,6 +49,7 @@ _SIDES = ("top", "bottom", "left", "right")
 _LEAST_TEXT_MM = 10
 _WORD_MAX_MM = 558          # 22 inches, the widest page and table Word takes
 _WORD_MAX_COLUMNS = 63
+_SHOWN_MOST = 120
 _FALLBACK_TEXT_WIDTH = 9360     # twips: Letter with one-inch margins, for a file that sets no page
 
 _ALIGN = {"left": WD_ALIGN_PARAGRAPH.LEFT, "center": WD_ALIGN_PARAGRAPH.CENTER,
@@ -74,13 +76,26 @@ def _names(names) -> str:
 
 
 def _is_number(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    """Whether it is a finite number. An integer may still be too large to become a float, so its range is
+    checked before anything is computed with it."""
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _shown(value) -> str:
+    """What the caller gave, for a refusal: cut when long."""
+    try:
+        text = repr(value)
+    except ValueError:      # Python does not write out an integer of thousands of digits
+        return "a value with a number far too large"
+    return text if len(text) <= _SHOWN_MOST else text[:_SHOWN_MOST] + "…"
 
 
 def _refuse_unknown(given, known, what: str) -> None:
     for key in given:
         if key not in known:
-            raise Refused(f"{what} {key!r} is not known. Known here: {_names(known)}.")
+            raise Refused(f"{what} {_shown(key)} is not known. Known here: {_names(known)}.")
 
 
 # ---------------------------------------------------------------- the empty document
@@ -130,7 +145,7 @@ def _keep_inherited(body, last) -> None:
 
 def _set_page(section, page: dict) -> None:
     if not isinstance(page, dict):
-        raise Refused(f"must be an object with any of size, orientation, margins_mm, not {page!r}.")
+        raise Refused(f"must be an object with any of size, orientation, margins_mm, not {_shown(page)}.")
     _refuse_unknown(page, ("size", "orientation", "margins_mm"), "field")
     width, height = section.page_width, section.page_height
     if "size" in page:
@@ -142,12 +157,12 @@ def _set_page(section, page: dict) -> None:
     section.page_width, section.page_height = width, height
     margins = page.get("margins_mm", {})
     if not isinstance(margins, dict):
-        raise Refused(f'field "margins_mm" must be an object with any of {_names(_SIDES)}, not {margins!r}.')
+        raise Refused(f'field "margins_mm" must be an object with any of {_names(_SIDES)}, not {_shown(margins)}.')
     with _at('field "margins_mm"'):
         _refuse_unknown(margins, _SIDES, "side")
         for side, value in margins.items():
             if not _is_number(value) or not 0 <= value <= _WORD_MAX_MM:
-                raise Refused(f"{side} must be a number of millimetres from 0 to {_WORD_MAX_MM}, not {value!r}.")
+                raise Refused(f"{side} must be a number of millimetres from 0 to {_WORD_MAX_MM}, not {_shown(value)}.")
             setattr(section, f"{side}_margin", Mm(value))
         for size, one, other in ((width, "left", "right"), (height, "top", "bottom")):
             room = size - getattr(section, f"{one}_margin") - getattr(section, f"{other}_margin")
@@ -159,7 +174,7 @@ def _set_page(section, page: dict) -> None:
 def _choice(given: dict, field: str, options: dict):
     value = given[field]
     if not isinstance(value, str) or value not in options:
-        raise Refused(f'field "{field}" must be one of {_names(options)}, not {value!r}.')
+        raise Refused(f'field "{field}" must be one of {_names(options)}, not {_shown(value)}.')
     return options[value]
 
 
@@ -175,7 +190,7 @@ class Lists:
             raise Refused('lists must be an object: a name for each list, and its patterns, one per level, as '
                           'in {"clauses": ["1.", "1.1", "(a)"]}.')
         for name, patterns in (define or {}).items():
-            with _at(f"list {name!r}"):
+            with _at(f"list {_shown(name)}"):
                 _check_definition(name, patterns)
                 root = self._root()
                 if root is None:
@@ -235,11 +250,11 @@ class Lists:
     def _check_level(self, name: str, level: int) -> None:
         patterns = self._patterns.get(name, PRESETS.get(name))
         if patterns is None:
-            raise Refused(f'field "list": there is no list {name!r}. The lists of this document: '
+            raise Refused(f'field "list": there is no list {_shown(name)}. The lists of this document: '
                           f"{_names(self._patterns)}. Made on first use: {_names(PRESETS)}. Any other list is "
                           f"defined in lists.")
         if not 1 <= level <= len(patterns):
-            raise Refused(f'field "level": list {name!r} has no level {level}; its levels are 1 to '
+            raise Refused(f'field "level": list {_shown(name)} has no level {_shown(level)}; its levels are 1 to '
                           f"{len(patterns)} ({_names(patterns)}).")
 
     def _definition(self, name: str) -> int:
@@ -260,15 +275,15 @@ def _check_definition(name, patterns) -> None:
     with _at("the name"):
         inline.parse(_literal(name))
     if not isinstance(patterns, list) or not patterns:
-        raise Refused(f'needs a list of patterns, one per level, as in ["1.", "1.1", "(a)"], not {patterns!r}.')
+        raise Refused(f'needs a list of patterns, one per level, as in ["1.", "1.1", "(a)"], not {_shown(patterns)}.')
     for level, pattern in enumerate(patterns, 1):
         with _at(f"level {level}"):
             if not isinstance(pattern, str) or not pattern:
                 raise Refused(f"a pattern is a text that shows the level's first number, as in 1. or (a), not "
-                              f"{pattern!r}.")
+                              f"{_shown(pattern)}.")
             inline.parse(_literal(pattern))
             if re.search(r"%\d", pattern):
-                raise Refused(f"the pattern {pattern!r} has a % before a digit, which Word reads as a "
+                raise Refused(f"the pattern {_shown(pattern)} has a % before a digit, which Word reads as a "
                               f"counter. Write the number itself, or put a space between them.")
 
 
@@ -321,16 +336,16 @@ class _Styles:
             return
         name = block["style"]
         if not isinstance(name, str) or self.find(name, kind) is None:
-            raise Refused(f'field "style": the document has no {what} style {name!r}. Its {what} styles: '
+            raise Refused(f'field "style": the document has no {what} style {_shown(name)}. Its {what} styles: '
                           f"{_names(self._by_kind[kind])}.")
 
 
 def _check_block(block, styles: _Styles) -> None:
     if not isinstance(block, dict):
-        raise Refused(f"a block is an object with fields such as text or type, not {block!r}.")
+        raise Refused(f"a block is an object with fields such as text or type, not {_shown(block)}.")
     kind = block.get("type", "paragraph")
     if not isinstance(kind, str) or kind not in _FIELDS:
-        raise Refused(f'field "type" must be one of {_names(_FIELDS)}, not {kind!r}.')
+        raise Refused(f'field "type" must be one of {_names(_FIELDS)}, not {_shown(kind)}.')
     _refuse_unknown(block, ("type", *_FIELDS[kind]), f"in a {kind} block, field")
     if kind == "paragraph":
         _check_paragraph(block, styles)
@@ -342,9 +357,9 @@ def _check_paragraph(block: dict, styles: _Styles) -> None:
     _check_text(block.get("text", ""))
     styles.check(block, WD_STYLE_TYPE.PARAGRAPH, "paragraph")
     if "list" in block and (not isinstance(block["list"], str) or not block["list"]):
-        raise Refused(f'field "list" must be the name of a list, not {block["list"]!r}.')
+        raise Refused(f'field "list" must be the name of a list, not {_shown(block["list"])}.')
     if "level" in block and (type(block["level"]) is not int or not 1 <= block["level"] <= 9):
-        raise Refused(f'field "level" must be a whole number, 1 to 9, not {block["level"]!r}.')
+        raise Refused(f'field "level" must be a whole number, 1 to 9, not {_shown(block["level"])}.')
     for field in ("restart", "keep_with_next", "page_break_before"):
         _check_boolean(block, field)
     if block.get("restart") and "list" not in block and "level" not in block:
@@ -356,13 +371,13 @@ def _check_paragraph(block: dict, styles: _Styles) -> None:
 def _check_text(text) -> None:
     with _at('field "text"'):
         if not isinstance(text, str):
-            raise Refused(f"must be a text, not {text!r}.")
+            raise Refused(f"must be a text, not {_shown(text)}.")
         inline.parse(text)
 
 
 def _check_boolean(block: dict, field: str) -> None:
     if not isinstance(block.get(field, False), bool):
-        raise Refused(f'field "{field}" must be true or false, not {block[field]!r}.')
+        raise Refused(f'field "{field}" must be true or false, not {_shown(block[field])}.')
 
 
 def _check_table(block: dict, styles: _Styles) -> None:
@@ -372,7 +387,7 @@ def _check_table(block: dict, styles: _Styles) -> None:
             raise Refused("a table needs a list of rows, each a list of cells, with at least one row.")
         for r, row in enumerate(rows, 1):
             if not isinstance(row, list) or not row:
-                raise Refused(f"row {r} must be a list with at least one cell, not {row!r}.")
+                raise Refused(f"row {r} must be a list with at least one cell, not {_shown(row)}.")
             if len(row) != len(rows[0]):
                 raise Refused(f"row {r} has {len(row)} cells and row 1 has {len(rows[0])}. Give every row the "
                               f"same number; an empty cell is an empty text.")
@@ -393,13 +408,13 @@ def _check_cell(cell, styles: _Styles) -> None:
         inline.parse(cell)
         return
     if not isinstance(cell, list):
-        raise Refused(f"a cell is a text, or a list of texts and paragraph blocks, not {cell!r}.")
+        raise Refused(f"a cell is a text, or a list of texts and paragraph blocks, not {_shown(cell)}.")
     for n, member in enumerate(cell, 1):
         with _at(f"paragraph {n}"):
             if isinstance(member, str):
                 inline.parse(member)
             elif isinstance(member, dict) and member.get("type", "paragraph") != "paragraph":
-                raise Refused(f"a cell holds paragraphs only, not a block of type {member['type']!r}.")
+                raise Refused(f"a cell holds paragraphs only, not a block of type {_shown(member['type'])}.")
             else:
                 _check_block(member, styles)
 
@@ -407,12 +422,12 @@ def _check_cell(cell, styles: _Styles) -> None:
 def _check_widths(widths, columns: int) -> None:
     with _at('field "widths_mm"'):
         if not isinstance(widths, list):
-            raise Refused(f"must be a list of widths in millimetres, one per column, not {widths!r}.")
+            raise Refused(f"must be a list of widths in millimetres, one per column, not {_shown(widths)}.")
         if len(widths) != columns:
             raise Refused(f"has {len(widths)} widths for {columns} columns. Give one per column.")
         for width in widths:
-            if not _is_number(width) or width < 1:
-                raise Refused(f"a width is a number of millimetres, 1 or more, not {width!r}.")
+            if not _is_number(width) or not 1 <= width <= _WORD_MAX_MM:
+                raise Refused(f"a width is a number of millimetres from 1 to {_WORD_MAX_MM}, not {_shown(width)}.")
         if sum(widths) > _WORD_MAX_MM:
             raise Refused(f"the widths add up to {sum(widths):g} mm; Word takes at most {_WORD_MAX_MM}.")
 
@@ -525,13 +540,27 @@ class _Maker:
         return [right - left for left, right in zip(edges, edges[1:])]
 
     def text_width(self) -> int:
-        """The text width of the first section, in twips."""
-        section = next(iter(self.document.sections), None)
-        sides = section and (section.page_width, section.left_margin, section.right_margin)
-        if not sides or None in sides:
+        """The text width, in twips, of the section the next element lands in: each paragraph before it
+        that carries section properties ends one section."""
+        ended = sum(p.find(f'{qn("w:pPr")}/{W_SECT_PR}') is not None for p in self.before)
+        sections = self.document.sections
+        if not len(sections):
             return _FALLBACK_TEXT_WIDTH
-        width = round((sides[0] - sides[1] - sides[2]) / Twips(1))
+        section = sections[min(ended, len(sections) - 1)]
+        sides = (section.page_width, section.left_margin, section.right_margin)
+        if None in sides:
+            return _FALLBACK_TEXT_WIDTH
+        gutter = 0 if _gutter_at_top(self.document) else section.gutter or 0
+        width = round((sides[0] - sides[1] - sides[2] - gutter) / Twips(1))
         return width if width > 0 else _FALLBACK_TEXT_WIDTH
+
+
+def _gutter_at_top(document) -> bool:
+    try:    # not document.settings, which adds the part to a document that has none
+        settings = document.part.part_related_by(RT.SETTINGS).element
+    except KeyError:
+        return False
+    return wml.on_off(settings.find(qn("w:gutterAtTop")))
 
 
 def _child(parent, tag: str, **attributes):

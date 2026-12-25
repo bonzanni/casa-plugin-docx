@@ -12,7 +12,7 @@ from docx.enum.style import WD_STYLE_TYPE
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import nsdecls, qn
-from docx.shared import Twips
+from docx.shared import Mm, Twips
 from lxml import etree
 
 import build
@@ -163,6 +163,65 @@ def test_the_table_kept_together(full):
     text_width = round((section.page_width - section.left_margin - section.right_margin) / Twips(1))
     grid = [int(g.get(qn("w:w"))) for g in table._tbl.tblGrid]
     assert sum(grid) == text_width and abs(grid[0] - grid[1]) <= 1
+
+
+def table_width(document, before):
+    (tbl,) = build.make(document, [{"type": "table", "rows": [["a", "b", "c"]]}], build.Lists(document), before)
+    widths = [int(g.get(qn("w:w"))) for g in tbl.tblGrid]
+    assert str(sum(widths)) == tbl.tblPr.find(qn("w:tblW")).get(qn("w:w"))
+    return sum(widths)
+
+
+def test_a_table_fills_the_text_width_of_the_section_it_lands_in():
+    document = build.new_document(page={"size": "A4"})
+    document.add_paragraph("In the first")
+    second = document.add_section()
+    second.left_margin = second.right_margin = Mm(45)
+    document.add_paragraph("In the second")
+    paragraphs = body_of(document)
+    assert abs(table_width(document, []) - 160 * build.TWIPS_PER_MM) <= 2
+    assert abs(table_width(document, paragraphs[:1]) - 160 * build.TWIPS_PER_MM) <= 2
+    assert abs(table_width(document, paragraphs) - 120 * build.TWIPS_PER_MM) <= 2
+
+
+def test_a_gutter_at_the_side_takes_from_the_text_width_and_one_at_the_top_does_not():
+    base = build.new_document(page={"size": "A4"})
+    base.sections[0].gutter = Mm(12)
+    assert abs(table_width(build.new_document(saved(base)), []) - 148 * build.TWIPS_PER_MM) <= 2
+    at_top = OxmlElement("w:gutterAtTop")
+    base.settings.element.find(qn("w:zoom")).addnext(at_top)
+    assert abs(table_width(build.new_document(saved(base)), []) - 160 * build.TWIPS_PER_MM) <= 2
+    at_top.set(qn("w:val"), "0")
+    assert abs(table_width(build.new_document(saved(base)), []) - 148 * build.TWIPS_PER_MM) <= 2
+
+
+HUGE = [10**309, -10**309, 10**5000, 1e308, float("inf"), float("nan")]
+
+
+@pytest.mark.parametrize("number", HUGE, ids=range(len(HUGE)))
+def test_a_number_of_any_size_is_refused_and_never_raises(number):
+    document = build.new_document()
+    table = {"type": "table", "rows": [["a", "b"]]}
+    for field, block in [
+        ("widths_mm", {**table, "widths_mm": [number, 1.5]}), ("widths_mm", {**table, "widths_mm": [1.5, number]}),
+        ("widths_mm", {**table, "widths_mm": number}), ("level", {"list": "bullets", "level": number}),
+        ("text", {"text": number}), ("style", {"style": number}), ("list", {"list": [number]}),
+        ("align", {"align": number}), ("type", {"type": number}), ("restart", {"restart": number}),
+        ("rows", {"type": "table", "rows": [[number]]}), ("rows", {"type": "table", "rows": [[[number]]]}),
+        ("rows", {"type": "table", "rows": [number]}),
+        ("rows", {"type": "table", "rows": [[[{"type": number}]]]}), ("object", number)]:
+        with pytest.raises(Refused, match=field) as exc:
+            build.check_blocks(document, [block])
+        assert len(exc.value.reason) < 1500
+    for page in ({"margins_mm": {"left": number}}, {"margins_mm": number}, {"size": number}, number):
+        with pytest.raises(Refused, match="page"):
+            build.new_document(page=page)
+    for define in ({"new": number}, {"new": [number]}):
+        with pytest.raises(Refused, match="new"):
+            build.Lists(document, define)
+    if isinstance(number, int):
+        with pytest.raises(Refused, match="level"):
+            build.Lists(document).number(OxmlElement("w:p"), "bullets", number, False, [])
 
 
 def test_a_style_is_found_whatever_its_case():

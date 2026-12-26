@@ -27,11 +27,13 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.opc.constants import CONTENT_TYPE as CT
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.opc.packuri import PackURI
+from docx.opc.part import XmlPart
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import nsdecls, qn
 from docx.parts.numbering import NumberingPart
 from docx.shared import Mm, Twips
 from docx.text.paragraph import Paragraph
+from lxml import etree
 
 import default_base
 import inline
@@ -43,6 +45,14 @@ TWIPS_PER_MM = 56.6929
 W_SECT_PR = qn("w:sectPr")
 _REFERENCES = (qn("w:headerReference"), qn("w:footerReference"))
 
+_R_NAMESPACE = qn("r:id").removesuffix("id")
+_ANNOTATIONS = (
+    RT.COMMENTS, RT.FOOTNOTES, RT.ENDNOTES,
+    "http://schemas.microsoft.com/office/2011/relationships/commentsExtended",
+    "http://schemas.microsoft.com/office/2016/09/relationships/commentsIds",
+    "http://schemas.microsoft.com/office/2018/08/relationships/commentsExtensible",
+)
+_SEPARATORS = ("separator", "continuationSeparator", "continuationNotice")
 _PAGE_SIZES = {"A4": (11906, 16838), "Letter": (12240, 15840)}     # twips, portrait
 _ORIENTATIONS = {"portrait": WD_ORIENT.PORTRAIT, "landscape": WD_ORIENT.LANDSCAPE}
 _SIDES = ("top", "bottom", "left", "right")
@@ -102,7 +112,7 @@ def _refuse_unknown(given, known, what: str) -> None:
 
 def new_document(base: bytes | None = None, page: dict | None = None):
     """A python-docx document with an empty body, ready for blocks: the base file's look and last section
-    when ``base`` is given, else the default base with ``page`` applied."""
+    when ``base`` is given, without its comments and notes, else the default base with ``page`` applied."""
     if base is None:
         document = docx.Document(io.BytesIO(default_base.build()))
         if page is not None:
@@ -116,10 +126,45 @@ def new_document(base: bytes | None = None, page: dict | None = None):
     last = _final_section(body)
     if last is not None:
         _keep_inherited(body, last)
-    for child in list(body):
-        if child is not last:
-            body.remove(child)
+    with _dropping_links(document.part, document.element):
+        for child in list(body):
+            if child is not last:
+                body.remove(child)
+    _drop_annotations(document.part)
     return document
+
+
+def _drop_annotations(main) -> None:
+    """Empty the parts that hold what was said about the old text: its comments, footnotes and endnotes.
+    The parts stay, and so do the separators Word needs among the notes."""
+    for rel in main.rels.values():
+        if rel.is_external or rel.reltype not in _ANNOTATIONS:
+            continue
+        part = rel.target_part
+        # python-docx parses some of these parts and holds the others as bytes
+        parsed = isinstance(part, XmlPart)
+        root = part.element if parsed else etree.fromstring(part.blob, etree.XMLParser(resolve_entities=False))
+        with _dropping_links(part, root):
+            for child in list(root):
+                if child.get(qn("w:type")) not in _SEPARATORS:
+                    root.remove(child)
+        if not parsed:
+            part._blob = etree.tostring(root, encoding="UTF-8", xml_declaration=True, standalone=True)
+
+
+@contextmanager
+def _dropping_links(part, root):
+    """Drop the relationships (links, pictures) that only what is removed meanwhile from ``root`` used:
+    they would carry their addresses and files along. Headers and footers stay."""
+    before = _links(root)
+    yield
+    for rel_id in before - _links(root):
+        if rel_id in part.rels and part.rels[rel_id].reltype not in (RT.HEADER, RT.FOOTER):
+            del part.rels[rel_id]
+
+
+def _links(root) -> set[str]:
+    return {value for el in root.iter() for name, value in el.attrib.items() if name.startswith(_R_NAMESPACE)}
 
 
 def _final_section(body):

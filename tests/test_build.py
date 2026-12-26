@@ -9,7 +9,10 @@ import docx
 import pytest
 from docx.enum.section import WD_ORIENT
 from docx.enum.style import WD_STYLE_TYPE
+from docx.opc.constants import CONTENT_TYPE as CT
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
+from docx.opc.packuri import PackURI
+from docx.opc.part import Part
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import nsdecls, qn
 from docx.shared import Mm, Twips
@@ -586,6 +589,73 @@ def test_what_the_last_section_inherits_survives():
     assert section.first_page_header.is_linked_to_previous and section.even_page_footer.is_linked_to_previous
     tags = [etree.QName(e).localname for e in section._sectPr]
     assert tags[:3] == ["headerReference", "footerReference", "footerReference"] and "pgSz" == tags[3]
+
+
+W15 = "http://schemas.microsoft.com/office/word/2012/wordml"
+COMMENTS_EXTENDED = "http://schemas.microsoft.com/office/2011/relationships/commentsExtended"
+
+
+def add_part(document, name: str, content_type: str, reltype: str, xml: str) -> Part:
+    part = Part(PackURI(f"/word/{name}.xml"), content_type, xml.encode(), document.part.package)
+    document.part.relate_to(part, reltype)
+    return part
+
+
+def an_annotated_base() -> bytes:
+    """``a_base`` with two comments, a footnote, an endnote, a link in the body and one in the footnote."""
+    document = docx.Document(io.BytesIO(a_base()))
+    document.styles.add_style("Comment Reference", WD_STYLE_TYPE.CHARACTER)
+    p = document.paragraphs[0]
+    for words in ("Zanzibar is too far", "Quagmire ahead"):
+        document.add_comment(runs=p.runs[0], text=words, author="Reviewer", initials="R")
+    add_part(document, "commentsExtended",
+             "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml",
+             COMMENTS_EXTENDED, f'<w15:commentsEx xmlns:w15="{W15}"><w15:commentEx w15:paraId="1A2B3C4D" '
+                                f'w15:done="0"/></w15:commentsEx>')
+    for kind, content_type, reltype in (("footnote", CT.WML_FOOTNOTES, RT.FOOTNOTES),
+                                        ("endnote", CT.WML_ENDNOTES, RT.ENDNOTES)):
+        separators = "".join(
+            f'<w:{kind} w:type="{t}" w:id="{i}"><w:p><w:r><w:{mark}/></w:r></w:p></w:{kind}>'
+            for i, (t, mark) in enumerate((("separator", "separator"), ("continuationSeparator",
+                                           "continuationSeparator"), ("continuationNotice", "t")), -1))
+        note = (f'<w:{kind} w:id="2"><w:p><w:hyperlink r:id="rId1"><w:r><w:t>Xylophone {kind}</w:t></w:r>'
+                f'</w:hyperlink></w:p></w:{kind}>')
+        part = add_part(document, f"{kind}s", content_type, reltype,
+                        f'<w:{kind}s {nsdecls("w", "r")}>{separators}{note}</w:{kind}s>')
+        assert part.relate_to(f"https://xylophone.example/{kind}", RT.HYPERLINK, is_external=True) == "rId1"
+        p.add_run()._r.append(parse_xml(f'<w:{kind}Reference {nsdecls("w")} w:id="2"/>'))
+    link = document.part.relate_to("https://xylophone.example/body", RT.HYPERLINK, is_external=True)
+    p._p.append(parse_xml(f'<w:hyperlink {nsdecls("w", "r")} r:id="{link}"><w:r><w:t>x</w:t></w:r></w:hyperlink>'))
+    return saved(document)
+
+
+def test_nothing_said_about_the_old_text_comes_along():
+    base = an_annotated_base()
+    old = parts_of(base)
+    words = (b"Zanzibar", b"Quagmire", b"ylophone", b"1A2B3C4D", b"Old text")
+    assert all(any(word in part for part in old.values()) for word in words)
+    document = build.new_document(base)
+    write(document, [{"text": "New", "list": "clauses"}])
+    data = saved(document)
+    package_check.check(data, baseline=base)
+    parts = parts_of(data)
+    assert [(word, name) for word in words for name, part in parts.items() if word in part] == []
+    assert len(etree.fromstring(parts["word/comments.xml"])) == 0
+    assert len(etree.fromstring(parts["word/commentsExtended.xml"])) == 0
+    for kind in ("footnote", "endnote"):
+        notes = etree.fromstring(parts[f"word/{kind}s.xml"])
+        assert [n.get(qn("w:type")) for n in notes] == ["separator", "continuationSeparator", "continuationNotice"]
+    for name in ("word/styles.xml", "word/settings.xml", "word/theme/theme1.xml"):
+        assert parts[name] == old[name]
+    document = docx.Document(io.BytesIO(data))
+    section = document.sections[0]
+    assert section.header.paragraphs[0].text == "Letterhead" and section.footer.paragraphs[0].text == "Foot"
+    assert numbers(document) == ["1."]
+
+
+def test_a_base_without_comments_gets_no_comments_part():
+    document = build.new_document(a_base())
+    assert not [name for name in parts_of(saved(document)) if "comments" in name or "notes" in name]
 
 
 def test_a_base_with_no_section_properties_still_takes_a_table():

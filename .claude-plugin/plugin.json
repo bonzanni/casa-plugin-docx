@@ -24,7 +24,7 @@
     },
     "eraseTool": "erase_docx_documents",
     "protectedTools": [
-      {"name": "erase_docx_documents", "summary": "Deletes all working Word documents."}
+      {"name": "erase_docx_documents", "summary": "Deletes all working Word documents, those of every agent that uses the plugin."}
     ],
     "resultContract": {
       "version": 1,

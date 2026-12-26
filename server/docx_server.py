@@ -267,7 +267,7 @@ def erase(store: Store) -> dict:
     if left:
         lines.append("Could not delete: " + ", ".join(f"documents/{name}" for name in left)
                      + "; run the erase again.")
-    lines.append("Not the plugin's to remove: files already exported or sent. Those in your chat stay there, "
+    lines.append("Not the plugin's to remove: files already exported or sent. Those sent to a chat stay there, "
                  "those in Casa's handoff folder are removed by Casa after its 7-day retention, and Home "
                  "Assistant backups taken earlier still hold this data.")
     return {"erasure": "incomplete" if left else "complete", "report": " ".join(lines), "documents_removed": removed}

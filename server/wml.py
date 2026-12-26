@@ -82,3 +82,66 @@ def mark_change(p) -> str | None:
     if rpr.find(qn("w:ins")) is not None:
         return "inserted"
     return None
+
+
+def joins_next(p) -> bool:
+    """Whether accepting the changes takes this paragraph away as a paragraph of its own: its mark is a
+    tracked deletion and either the next block in the same body or cell is a paragraph (it joins it), or a
+    table follows and nothing of its text survives (Word then removes it; asked of Word 16). A deleted mark
+    with nothing to join (the last paragraph of the body or of a cell, or text left before a table) leaves
+    the paragraph standing."""
+    if mark_change(p) != "deleted":
+        return False
+    nxt = p.getnext()
+    while nxt is not None and nxt.tag not in (W_P, W_TBL, W_SDT):
+        nxt = nxt.getnext()
+    if nxt is None:
+        return False
+    return nxt.tag == W_P or (nxt.tag == W_TBL and not _text_survives(p))
+
+
+_PRINTS = {qn("w:" + name) for name in (
+    "t", "noBreakHyphen", "softHyphen", "tab", "br", "cr", "sym", "drawing", "pict", "object",
+    "footnoteReference", "endnoteReference")}
+
+
+def _text_survives(p) -> bool:
+    """Whether anything that prints is left in the paragraph once changes are accepted."""
+    gone = (qn("w:del"), qn("w:moveFrom"))
+    for run in p.iter(qn("w:r")):
+        if any(above.tag in gone for above in run.iterancestors()):
+            continue
+        for mark in run.iter(*_PRINTS):      # also inside mc:AlternateContent
+            if mark.tag != qn("w:t") or mark.text:
+                return True
+    return False
+
+
+def max_id(root) -> int:
+    """The largest integer ``w:id`` on any element under ``root`` (0 when there is none): annotation ids
+    (tracked changes, comment marks, bookmarks) share one space, and a new one must be above all of them."""
+    top = 0
+    for el in root.iter():
+        value = el.get(qn("w:id")) if isinstance(el.tag, str) else None
+        if value is not None and value.lstrip("-").isdigit():
+            top = max(top, int(value))
+    return top
+
+
+def starting_inside_a_field(paragraph_list) -> set:
+    """The paragraphs, of those given in document order, that begin inside a complex field another
+    paragraph opened (the lines of a table of contents, for one): their text is a field's result, which one
+    paragraph alone cannot tell. Counted from ``w:fldChar`` begin and end marks; a deleted mark counts too,
+    since it is still in the file."""
+    inside, depth = set(), 0
+    begin_end = qn("w:fldCharType")
+    for p in paragraph_list:
+        if depth > 0:
+            inside.add(p)
+        for mark in p.iter(qn("w:fldChar")):
+            kind = mark.get(begin_end)
+            if kind == "begin":
+                depth += 1
+            elif kind == "end" and depth > 0:
+                depth -= 1
+    return inside

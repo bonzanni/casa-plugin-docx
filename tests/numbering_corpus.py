@@ -57,8 +57,9 @@ OUTLINE = [lvl(0, text="%1."), lvl(1, text="%1.%2."), lvl(2, text="%1.%2.%3.")]
 # A paragraph is (numId, ilvl) or a dict with any of: num, ilvl, style, table (True: inside a 1x1 table),
 # empty (True: no text; then it cannot be matched by text and is matched by position), change ("deleted" or
 # "inserted": the whole paragraph, its mark included, is a tracked deletion or insertion).
-# A case may also give: styles {style name: (numId, ilvl or None)} (numbering carried by a style),
-# new_styles {name: based-on name} (paragraph styles to add), raw_styles [xml] (appended to the styles part).
+# A case may also give: styles {style name: (numId or None, ilvl or None)} (numbering carried by a style),
+# new_styles {name: based-on name} (paragraph styles to add), styles_after (as styles, for the new ones),
+# raw_styles [xml] (appended to the styles part).
 CASES: dict[str, dict] = {
     "legal_up_and_down": {
         "defs": [abstract(90, LEGAL, name="clauses")], "nums": [num(90, 90)],
@@ -315,6 +316,66 @@ CASES: dict[str, dict] = {
                   {"num": 90, "ilvl": 1, "change": "mark_deleted"}, (90, 0), (90, 1),
                   {"num": 90, "ilvl": 1, "change": "mark_inserted"}, (90, 1)],
     },
+    "tracked_marks_in_a_row_and_last": {
+        "defs": [abstract(90, LEGAL)], "nums": [num(90, 90)],
+        "paras": [(90, 0), {"num": 90, "ilvl": 1, "change": "mark_deleted"},
+                  {"num": 90, "ilvl": 2, "change": "mark_deleted"}, (90, 1), (90, 1),
+                  {"num": 90, "ilvl": 0, "change": "deleted"}, {"num": 90, "ilvl": 0, "change": "mark_deleted"},
+                  (90, 1), (90, 0), {"num": 90, "ilvl": 1, "change": "mark_deleted"}],
+    },
+    "direct_numid_with_the_styles_level": {
+        "defs": [abstract(90, [lvl(0, text="%1", pstyle="Heading1"), lvl(1, text="%1.%2", pstyle="Heading2")]),
+                 abstract(91, [lvl(0, "upperLetter", "%1"), lvl(1, "upperLetter", "%1-%2")])],
+        "nums": [num(90, 90), num(91, 91)],
+        "styles": {"Heading 1": (90, 0), "Heading 2": (90, 1)},
+        "paras": [{"style": "Heading 1"}, {"style": "Heading 2"}, {"style": "Heading 2", "num": 91},
+                  {"style": "Heading 1", "num": 91}, {"style": "Heading 2", "num": 91}, {"style": "Heading 2"}],
+    },
+    "override_where_the_level_never_restarts": {
+        "defs": [abstract(90, [lvl(0), lvl(1, "lowerLetter", restart=0)])],
+        "nums": [num(90, 90), num(91, 90, start_override(1, 5))],
+        "paras": [(90, 0), (90, 1), (91, 1), (91, 1), (91, 0), (91, 1), (90, 0), (90, 1), (91, 0), (91, 1)],
+    },
+    "restart_after_a_named_level_and_out_of_range": {
+        "defs": [abstract(90, [lvl(0), lvl(1, text="%1.%2."), lvl(2, text="%1.%2.%3.", restart=5),
+                               lvl(3, text="%1.%2.%3.%4.", restart=2)])],
+        "nums": [num(90, 90)],
+        "paras": [(90, 0), (90, 1), (90, 2), (90, 3), (90, 2), (90, 3), (90, 1), (90, 2), (90, 3), (90, 0),
+                  (90, 3), (90, 2), (90, 1), (90, 3)],
+    },
+    "overridden_parent_met_through_a_child": {
+        "defs": [abstract(90, OUTLINE)],
+        "nums": [num(90, 90),
+                 num(91, 90, f'<w:lvlOverride w:ilvl="0">{lvl(0, "upperRoman", "%1.", start=4)}</w:lvlOverride>'),
+                 num(92, 90, start_override(0, 9))],
+        "paras": [(91, 1), (91, 0), (91, 1), (90, 0), (92, 1), (92, 0)],
+    },
+    "styles_derived_from_a_loser_and_level_only": {
+        "defs": [abstract(90, [lvl(0, text="%1"), lvl(1, text="%1.%2"), lvl(2, "lowerLetter", "(%3)")])],
+        "nums": [num(90, 90)],
+        "styles": {"Heading 1": (90, 0), "Heading 2": (90, 0), "Heading 3": (None, 2)},
+        "new_styles": {"From Loser": "Heading 2", "From Winner Deeper": "Heading 1"},
+        "styles_after": {"From Winner Deeper": (None, 1)},
+        "paras": [{"style": "Heading 1"}, {"style": "From Loser"}, {"style": "From Winner Deeper"},
+                  {"style": "Heading 3"}, {"style": "Heading 3", "num": 90}, {"style": "Heading 1"}],
+    },
+    "missing_format_text_and_zero_starts": {
+        "defs": [abstract(90, [lvl(0).replace('<w:numFmt w:val="decimal"/>', "")]),
+                 abstract(91, [lvl(0).replace('<w:lvlText w:val="%1."/>', "")]),
+                 abstract(92, [lvl(0, "lowerLetter", "%1)", start=0)]),
+                 abstract(93, [lvl(0, "lowerRoman", "%1)", start=0)]),
+                 abstract(94, [lvl(0, "upperRoman", "%1)", start=None)]),
+                 abstract(95, [lvl(0, "upperLetter", "%1)", start=None)])],
+        "nums": [num(90, 90), num(91, 91), num(92, 92), num(93, 93), num(94, 94), num(95, 95)],
+        "paras": [(90, 0), (90, 0), (91, 0), (91, 0), (92, 0), (92, 0), (93, 0), (93, 0), (94, 0), (94, 0),
+                  (95, 0), (95, 0)],
+    },
+    "letters_second_wrap": {
+        "defs": [abstract(90, [lvl(0, "lowerLetter", "%1", start=1559)]),
+                 abstract(91, [lvl(0, "lowerLetter", "%1", start=808)])],
+        "nums": [num(90, 90), num(91, 91)],
+        "paras": [(90, 0)] * 4 + [(91, 0)] * 2,
+    },
     "tracked_paragraphs": {
         "defs": [abstract(90, LEGAL)], "nums": [num(90, 90)],
         "paras": [(90, 0), (90, 1), {"num": 90, "ilvl": 1, "change": "deleted"}, (90, 1),
@@ -366,9 +427,16 @@ def build(case: dict) -> bytes:
         num_pr = ppr.get_or_add_numPr()
         if ilvl is not None:
             num_pr.get_or_add_ilvl().val = ilvl
-        num_pr.get_or_add_numId().val = nid
+        if nid is not None:
+            num_pr.get_or_add_numId().val = nid
     for name, based_on in case.get("new_styles", {}).items():
         doc.styles.add_style(name, 1).base_style = doc.styles[based_on]
+    for style_name, (nid, ilvl) in case.get("styles_after", {}).items():
+        num_pr = doc.styles[style_name].element.get_or_add_pPr().get_or_add_numPr()
+        if ilvl is not None:
+            num_pr.get_or_add_ilvl().val = ilvl
+        if nid is not None:
+            num_pr.get_or_add_numId().val = nid
     for xml in case.get("raw_styles", []):
         doc.styles.element.append(parse_xml(xml))
     for i, spec in enumerate(case["paras"]):

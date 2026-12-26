@@ -1,0 +1,43 @@
+{
+  "name": "docx",
+  "version": "0.1.0",
+  "description": "Build, read and edit Word documents (.docx): styles, numbered lists, tables, headers and footers, tracked changes.",
+  "author": {"name": "Nicola Bonzanni", "url": "https://github.com/bonzanni"},
+  "homepage": "https://github.com/bonzanni/casa-plugin-docx",
+  "repository": "https://github.com/bonzanni/casa-plugin-docx",
+  "license": "MIT",
+  "keywords": ["casa", "docx", "word", "mcp"],
+  "casa": {
+    "provides_tools": [
+      "mcp__plugin_docx_docx__new_docx",
+      "mcp__plugin_docx_docx__open_docx",
+      "mcp__plugin_docx_docx__read_docx",
+      "mcp__plugin_docx_docx__edit_docx",
+      "mcp__plugin_docx_docx__undo_docx_edit",
+      "mcp__plugin_docx_docx__export_docx",
+      "mcp__plugin_docx_docx__send_docx_to_chat",
+      "mcp__plugin_docx_docx__erase_docx_documents"
+    ],
+    "profiles": {
+      "read": ["open_docx", "read_docx", "export_docx", "send_docx_to_chat"]
+    },
+    "eraseTool": "erase_docx_documents",
+    "protectedTools": [
+      {"name": "erase_docx_documents", "summary": "Deletes all working Word documents."}
+    ],
+    "resultContract": {
+      "version": 1,
+      "tools": {
+        "new_docx": {"result": "safe"},
+        "open_docx": {"result": "safe"},
+        "read_docx": {"result": "safe"},
+        "edit_docx": {"result": "safe"},
+        "undo_docx_edit": {"result": "safe"},
+        "export_docx": {"result": "safe"},
+        "send_docx_to_chat": {"result": "capability", "provides": ["file"],
+                              "delivers": {"file": "operator_file"}, "filename": true},
+        "erase_docx_documents": {"result": "safe"}
+      }
+    }
+  }
+}

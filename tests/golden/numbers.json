@@ -686,6 +686,118 @@
    "2.3"
   ]
  ],
+ "tracked_marks_in_a_row_and_last": [
+  "1",
+  "1.1",
+  "(a)",
+  "1.1",
+  "1.2",
+  "1",
+  "1",
+  "1.3",
+  "2",
+  "1.1"
+ ],
+ "tracked_marks_in_a_row_and_last/accepted": [
+  [
+   "p0",
+   "1"
+  ],
+  [
+   "p1p2p3",
+   "1.1"
+  ],
+  [
+   "p4",
+   "1.2"
+  ],
+  [
+   "p6p7",
+   "1.3"
+  ],
+  [
+   "p8",
+   "2"
+  ],
+  [
+   "p9",
+   "1.1"
+  ]
+ ],
+ "direct_numid_with_the_styles_level": [
+  "1",
+  "1.1",
+  "A-A",
+  "B",
+  "B-A",
+  "1.2"
+ ],
+ "override_where_the_level_never_restarts": [
+  "1.",
+  "a.",
+  "e.",
+  "f.",
+  "2.",
+  "g.",
+  "3.",
+  "h.",
+  "4.",
+  "i."
+ ],
+ "restart_after_a_named_level_and_out_of_range": [
+  "1.",
+  "1.1.",
+  "",
+  "1.1..1.",
+  "",
+  "1.1..2.",
+  "1.2.",
+  "",
+  "1.2..1.",
+  "2.",
+  "2.1..1.",
+  "",
+  "2.2.",
+  "2.2..1."
+ ],
+ "overridden_parent_met_through_a_child": [
+  "I.1.",
+  "V.",
+  "V.1.",
+  "6.",
+  "6.1.",
+  "9."
+ ],
+ "styles_derived_from_a_loser_and_level_only": [
+  "1",
+  "",
+  "1.1",
+  "",
+  "(a)",
+  "2"
+ ],
+ "missing_format_text_and_zero_starts": [
+  "1.",
+  "2.",
+  "",
+  "",
+  " )",
+  "a)",
+  " )",
+  "i)",
+  " )",
+  "I)",
+  " )",
+  "A)"
+ ],
+ "letters_second_wrap": [
+  "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+  "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+  "a",
+  "b",
+  "bb",
+  "cc"
+ ],
  "tracked_paragraphs": [
   "1",
   "1.1",

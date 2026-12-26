@@ -658,3 +658,17 @@ def test_the_check_of_a_tracked_rewrite_does_not_depend_on_what_an_earlier_edit_
         edits.apply(document, [dict(op="replace_text", find="Costs", **{"with": "Fees"}, all=True),
                                dict(op="replace", n=1, text="Costs ")], track=TRACK)
     assert canonical(document.element.body) == before
+
+
+def test_a_tracked_rewrite_with_the_same_text_changes_nothing_also_where_a_deletion_would_be_refused():
+    document = clauses()
+    p = paragraph_of(document, '<w:r><w:t>Page </w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r>'
+                               '</w:fldSimple>')
+    same, before = inline.to_text(inline.read(p)[0]), canonical(document.element.body)
+    report = edits.apply(document, [dict(op="replace", n=1, text=same)], track=TRACK)
+    assert canonical(document.element.body) == before and report["tracked"]["changes"] == 0
+    # an earlier replace_text of the call may change the paragraph first: then the rewrite is checked
+    with pytest.raises(Refused, match="simple field"):
+        edits.apply(document, [dict(op="replace_text", find="Costs", **{"with": "Fees"}, all=True),
+                               dict(op="replace", n=1, text=same)], track=TRACK)
+    assert canonical(document.element.body) == before

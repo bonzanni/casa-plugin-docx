@@ -598,3 +598,26 @@ def test_an_empty_text_before_a_reference_is_not_the_text_of_the_run():
     undone(p)
     order = [el.tag for el in p.iter(qn("w:t"), qn("w:commentReference")) if el.tag != qn("w:t") or el.text]
     assert order == [qn("w:commentReference"), qn("w:t")]
+
+
+@pytest.mark.parametrize("operation", [dict(op="replace", n=1, text="New"), dict(op="delete", n=1)])
+@pytest.mark.parametrize("run", [
+    '<w:t> </w:t><w:commentReference w:id="7"/><w:t>abc</w:t>',
+    '<!--note--><w:commentReference w:id="7"/><w:t>abc</w:t>',
+    '<w:t><!--mark-->abc</w:t><w:commentReference w:id="7"/><w:t>def</w:t>',
+    '<w:t>a</w:t><w:commentReference w:id="7"/><w:t>b</w:t><w:tab/><w:commentReference w:id="8"/><w:t>c</w:t>',
+])
+def test_a_run_is_cut_at_its_references_and_nothing_changes_place(run, operation):
+    """Whatever the run holds beside the references: after rejecting, its elements stand in the order they
+    stood in, each with what it held."""
+    def order(p):
+        return [(etree.QName(el).localname, "".join(el.itertext())) for r in p.iter(qn("w:r")) for el in r
+                if isinstance(el.tag, str) and el.tag != qn("w:rPr")]
+    document = clauses()
+    p = paragraph_of(document, f'<w:r><w:rPr><w:b/></w:rPr>{run}</w:r>')
+    before = order(p)
+    edits.apply(document, [operation], track=TRACK)
+    assert not [el for el in p.iter(qn("w:commentReference")) if any(a.tag == DEL for a in el.iterancestors())]
+    undone(p)
+    assert order(p) == before
+    assert all(r.find(qn("w:rPr") + "/" + qn("w:b")) is not None for r in p.iter(qn("w:r")))

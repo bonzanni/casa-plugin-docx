@@ -156,38 +156,48 @@ def _delete_runs(runs, marker):
     return first
 
 
-_NO_TEXT = qn("w:lastRenderedPageBreak")
-
-
-def _separate_reference(run, marker):
-    """Leave the references outside the deletion even when they share a run with text: those that stood
-    before the run's text go to a run before it, the others to a run after it."""
-    content = [child for child in run if child.tag != W_RPR]
-    lead = 0        # where the run's text begins: a mark that prints nothing and an empty text are not text
-    while lead < len(content) and (content[lead].tag in (W_COMMENT_REFERENCE, _NO_TEXT)
-                                   or content[lead].tag == W_T and not content[lead].text):
-        lead += 1
-    before = [child for child in content[:lead] if child.tag == W_COMMENT_REFERENCE]
-    later = [child for child in content[lead:] if child.tag == W_COMMENT_REFERENCE]
-    for references, put in ((before, run.addprevious), (later, run.addnext)):
-        if references:
-            holder = OxmlElement("w:r")
-            props = run.find(W_RPR)
+def _cut_at_references(run, marker) -> list:
+    """Cut a run that holds references and other content at each reference, in the order its content
+    stands: each stretch of other content becomes a run of its own, each stretch of references a run of its
+    own between them, all with the run's properties. Nothing changes place, so no rule is needed for where
+    the text of a run begins. Returns the runs that hold the other content, the ones to delete."""
+    stretches = []      # [is a reference, [children]], in order
+    for child in run:
+        if child.tag == W_RPR:
+            continue
+        if not isinstance(child.tag, str):          # an XML comment goes with what stands before it
+            if stretches:
+                stretches[-1][1].append(child)
+            continue
+        reference = child.tag == W_COMMENT_REFERENCE
+        if not stretches or stretches[-1][0] != reference:
+            stretches.append([reference, []])
+        stretches[-1][1].append(child)
+    props = run.find(W_RPR)
+    pieces, last = [], run
+    for k, (reference, children) in enumerate(stretches):
+        piece = run
+        if k:
+            piece = OxmlElement("w:r")
             if props is not None:
-                holder.append(deepcopy(props))
-                for change in holder.iter(W_RPR_CHANGE):
+                piece.append(deepcopy(props))
+                for change in piece.iter(W_RPR_CHANGE):
                     change.set(_ID, marker.next_id())
-            holder.extend(references)
-            put(holder)
+            piece.extend(children)
+            last.addnext(piece)
+            last = piece
+        if not reference:
+            pieces.append(piece)
+    return pieces
 
 
 def mark_deleted(p, marker, *, mark: bool = True) -> None:
     for run in check_deletion(p, mark=mark):
-        if run.find(W_COMMENT_REFERENCE) is not None:
-            if all(child.tag in (W_RPR, W_COMMENT_REFERENCE) for child in run):
-                continue
-            _separate_reference(run, marker)
-        _delete_runs([run], marker)
+        if run.find(W_COMMENT_REFERENCE) is None:
+            _delete_runs([run], marker)
+        elif not all(child.tag in (W_RPR, W_COMMENT_REFERENCE) for child in run):
+            for piece in _cut_at_references(run, marker):
+                _delete_runs([piece], marker)
     if mark:
         _paragraph_mark(p, marker.dele())
 

@@ -6,7 +6,7 @@ The plugin is generic: it knows nothing of what a text means. It needs no setup:
 
 ## Prerequisites
 
-- **Casa 0.344.0 or later**, for the delivery of a file into the chat.
+- **Casa 0.372.0 or later**, for the result contract in the manifest and the delivery of a file into the chat. Built and tested against 0.400.3.
 - **An `amd64` Home Assistant host.** `server/vendor/` holds compiled modules for CPython 3.11 on linux x86_64 only, so on `aarch64` the plugin's server cannot start.
 
 ## Tools

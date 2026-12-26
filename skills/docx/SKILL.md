@@ -108,7 +108,8 @@ A text is for every page. `{"first": …, "other": …}` gives the first page it
 
 - A field left out is at its default: no `style` means the file's normal text.
 - **Tracked changes read as if accepted:** inserted text is there, deleted text is not.
-- `marks` counts the comments, tracked changes and footnotes. Their own text is not shown.
+- `marks` counts the comments, tracked changes and footnotes. Their own text is not shown. The count of tracked changes is of the marks in the file; Word shows neighbouring marks as one, so its number can be lower.
+- A file exported from Google Docs brings its suggestions as tracked changes and its comments as comments; its lists have no names of their own, so they read as `list-1`, `list-2`.
 - In a table a cell is a text, or a list when it holds more. `span` is a cell over several columns, `joined_above` one that belongs to the cell above.
 - `contains` finds items by a phrase. It searches the text, not the numbers.
 
@@ -153,6 +154,7 @@ It shows the items that changed with two either side, under their new `n`, and:
 | `renumbered` | Items after the edit now print another number | Check the cross-references (below) |
 | `replace_text` | How many were replaced, and `skipped`: found inside a link, a field or a tracked change and left | Look at the skipped ones with `contains` |
 | `deleted` | How many items were removed | Read on before the next edit: every later `n` moved |
+| `tracked` | The call was made as tracked changes: the author and how many marks were written | Tell the user the changes are waiting for them in Word under that name |
 | `next_start` | The result was cut short | `read_docx` from there |
 
 **Cross-references are plain text.** "Clause 4.2" in a sentence does not follow the numbering. After an edit that renumbers, call `read_docx` with `contains` "clause" (and "Clause", "article", whatever the document uses), compare each reference with the numbers in the reading, and correct them with `replace_text` on that `n`.
@@ -163,6 +165,8 @@ It shows the items that changed with two either side, under their new `n`, and:
 
 - Possible as tracked changes: `insert` of paragraphs, `delete` of paragraphs, `replace` with `text`, `replace_text`. Make other edits in a call without `track`.
 - The last paragraph of a document cannot be deleted this way; replace its text.
+- A paragraph that holds a content control, an equation or a one-piece field is refused for a tracked delete or rewrite; the refusal says so. `replace_text` on the words around it still works.
+- Changes other people made stay as they are, pending, next to yours.
 - The reading shows the document as if everything were accepted. A paragraph deleted this way stays listed with `"change": "deleted"`.
 
 ## What the plugin does not do

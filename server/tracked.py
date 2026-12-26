@@ -88,10 +88,16 @@ def _paragraph_mark(p, change):
 
 
 def mark_inserted(p, marker) -> None:
-    for run in p.findall(W_R):
-        change = marker.ins()
-        run.addprevious(change)
-        change.append(run)
+    """Runs that stand side by side share one ``w:ins``."""
+    change = None
+    for child in list(p):
+        if child.tag != W_R:
+            change = None
+            continue
+        if change is None:
+            change = marker.ins()
+            child.addprevious(change)
+        change.append(child)
     _paragraph_mark(p, marker.ins())
 
 

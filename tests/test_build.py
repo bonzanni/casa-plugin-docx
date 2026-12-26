@@ -1,6 +1,7 @@
 """Blocks to XML, the lists of a call and the empty document they go into."""
 from __future__ import annotations
 
+import base64
 import io
 import zipfile
 import os
@@ -654,6 +655,92 @@ def test_nothing_said_about_the_old_text_comes_along():
     assert numbers(document) == ["1."]
 
 
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+URL = "https://xylophone.example/"
+MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+VML = "urn:schemas-microsoft-com:vml"
+
+
+def a_picture(part) -> str:
+    """Relate a picture of its own to the part; its relationship id."""
+    package = part.package
+    count = sum(str(p.partname).startswith("/word/media/") for p in package.iter_parts())
+    return part.relate_to(Part(PackURI(f"/word/media/image{count + 1}.png"), "image/png", PNG, package), RT.IMAGE)
+
+
+def a_link(part, where: str) -> str:
+    return part.relate_to(URL + where, RT.HYPERLINK, is_external=True)
+
+
+def vml_picture(rel_id: str, fallback: bool):
+    pict = f'<w:pict><v:shape style="width:9pt;height:9pt"><v:imagedata r:id="{rel_id}"/></v:shape></w:pict>'
+    if fallback:
+        pict = (f'<mc:AlternateContent xmlns:mc="{MC}"><mc:Choice Requires="v"><w:t>x</w:t></mc:Choice>'
+                f'<mc:Fallback>{pict}</mc:Fallback></mc:AlternateContent>')
+    return parse_xml(f'<w:r {nsdecls("w", "r")} xmlns:v="{VML}">{pict}</w:r>')
+
+
+def media(parts) -> list[str]:
+    return [name for name in parts if name.startswith("word/media/")]
+
+
+def test_a_link_and_a_picture_the_base_no_longer_uses_stay_behind():
+    base = docx.Document(io.BytesIO(a_base()))
+    header = base.sections[-1].header
+    for part in (base.part, header.part):
+        a_link(part, "gone")
+        a_picture(part)
+    kept = a_link(header.part, "kept")
+    header.paragraphs[0]._p.append(parse_xml(
+        f'<w:hyperlink {nsdecls("w", "r")} r:id="{kept}"><w:r><w:t>site</w:t></w:r></w:hyperlink>'))
+    data = saved(base)
+    assert len(media(parts_of(data))) == 2
+    document = build.new_document(data)
+    write(document, [{"text": "New"}])
+    new = saved(document)
+    package_check.check(new, baseline=data)
+    parts = parts_of(new)
+    assert media(parts) == [] and not any(b"example/gone" in part for part in parts.values())
+    (link,) = docx.Document(io.BytesIO(new)).sections[0].header.paragraphs[0].hyperlinks
+    assert (link.text, link.address) == ("site", URL + "kept")
+
+
+def test_unused_links_of_the_notes_stay_behind():
+    base = docx.Document(io.BytesIO(an_annotated_base()))
+    for reltype in (RT.FOOTNOTES, RT.COMMENTS):
+        a_link(base.part.part_related_by(reltype), "gone")
+    parts = parts_of(saved(build.new_document(saved(base))))
+    assert not any(b"xylophone" in part for part in parts.values())
+
+
+def test_drop_unused_links_counts_and_keeps_what_is_used():
+    document = build.new_document()
+    p = document.add_paragraph()
+    main = document.part
+    p._p.append(vml_picture(a_picture(main), fallback=False))
+    p._p.append(vml_picture(a_picture(main), fallback=True))
+    used = a_link(main, "used")
+    p._p.append(parse_xml(f'<w:hyperlink {nsdecls("w", "r")} r:id="{used}"/>'))
+    main.relate_to("other.xlsx", RT.OLE_OBJECT, is_external=True)      # unused, and of another kind
+    others = len(main.rels)
+    assert build.drop_unused_links(document) == 0
+    a_link(main, "gone")
+    a_picture(main)
+    document.sections[0].header.is_linked_to_previous = False
+    a_link(document.sections[0].header.part, "gone")
+    assert build.drop_unused_links(document) == 3
+    assert build.drop_unused_links(document) == 0
+    assert len(main.rels) == others + 1      # and the header's
+    data = saved(document)
+    package_check.check(data)
+    parts = parts_of(data)
+    assert len(media(parts)) == 2 and not any(b"example/gone" in part for part in parts.values())
+    # after an edit that takes the paragraph away, its link and pictures go too
+    p._p.getparent().remove(p._p)
+    assert build.drop_unused_links(document) == 3
+    assert media(parts_of(saved(document))) == []
+
+
 def test_a_base_without_comments_gets_no_comments_part():
     document = build.new_document(a_base())
     assert not [name for name in parts_of(saved(document)) if "comments" in name or "notes" in name]
@@ -732,3 +819,28 @@ def test_a_document_built_on_a_base_does_not_carry_the_base_title_or_the_names_i
         everything = b"".join(z.read(name) for name in z.namelist())
     assert b"Halvering" not in everything and b"Odalys" not in everything and b"halvering" not in everything
     assert docx.Document(io.BytesIO(out.getvalue())).core_properties.revision == 1
+
+
+def test_a_document_built_on_a_base_does_not_carry_the_base_preview_picture():
+    from fixtures import parts_of, rezip, simple_docx
+    base = parts_of(simple_docx(["Old text"]))
+    rels = base["_rels/.rels"].decode().replace(
+        "</Relationships>",
+        '<Relationship Id="rId99" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/'
+        'thumbnail" Target="docProps/thumbnail.jpeg"/></Relationships>')
+    types = base["[Content_Types].xml"].decode()
+    if 'Extension="jpeg"' not in types:
+        types = types.replace("</Types>", '<Default Extension="jpeg" ContentType="image/jpeg"/></Types>')
+    data = rezip(simple_docx(["Old text"]), {"_rels/.rels": rels.encode(), "[Content_Types].xml": types.encode(),
+                                             "docProps/thumbnail.jpeg": b"\xff\xd8\xff\xe0 first page \xff\xd9"})
+    assert "docProps/thumbnail.jpeg" in parts_of(docx_bytes(docx.Document(io.BytesIO(data))))
+    document = build.new_document(data)
+    build.append(document, build.make(document, [{"text": "New text"}], build.Lists(document, None), []))
+    out = parts_of(docx_bytes(document))
+    assert "docProps/thumbnail.jpeg" not in out and b"thumbnail" not in out["_rels/.rels"]
+
+
+def docx_bytes(document) -> bytes:
+    out = io.BytesIO()
+    document.save(out)
+    return out.getvalue()

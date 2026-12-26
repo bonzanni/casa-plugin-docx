@@ -452,3 +452,17 @@ def test_a_base_the_builder_cannot_work_on_is_refused_and_nothing_is_stored(stor
         docx_server.new(store, "x", [{"text": "A"}], base_path=path)
     assert "cannot build on this base file" in exc.value.reason and "Nothing was stored" in exc.value.reason
     assert [f for f in files_under(os.environ["CLAUDE_PLUGIN_DATA"]) if not f.endswith(".lock")] == []
+
+
+def test_an_edit_that_removes_a_link_does_not_leave_its_address_in_the_file(store, tmp_path):
+    source = docx.Document()
+    p = source.add_paragraph("See ")
+    rel_id = source.part.relate_to("https://example.org/halvering-marsh", docx.opc.constants.RELATIONSHIP_TYPE.HYPERLINK,
+                                   is_external=True)
+    p._p.append(parse_xml(f'<w:hyperlink {nsdecls("w", "r")} r:id="{rel_id}"><w:r><w:t>the site</w:t></w:r></w:hyperlink>'))
+    source.add_paragraph("Last")
+    opened = docx_server.open_file(store, in_handoff(tmp_path, "linked.docx", saved(source)))
+    assert b"halvering-marsh" in b"".join(parts_of(store.latest_bytes(opened["doc_id"])).values())
+    result = docx_server.edit(store, opened["doc_id"], 0, [{"op": "replace", "n": 1, "text": "See the annex"}])
+    assert result["dropped"] == [{"n": 1, "what": ["link"]}]
+    assert b"halvering-marsh" not in b"".join(parts_of(store.latest_bytes(opened["doc_id"])).values())

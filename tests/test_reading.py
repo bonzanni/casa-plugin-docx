@@ -203,6 +203,18 @@ def test_a_table_kept_together_says_so_once():
     assert table["keep_together"] is True and table["rows"] == [["a", "b"], ["c", "d"]]
 
 
+def test_rows_that_may_not_split_are_not_a_table_kept_together():
+    import build
+    document = docx.Document()
+    blocks = [{"type": "table", "rows": [[[{"text": "a", "keep_with_next": True}], "b"], ["c", "d"]]}]
+    build.append(document, build.make(document, blocks, build.Lists(document, None), []))
+    for tr in document.element.body.iter(qn("w:tr")):
+        tr.get_or_add_trPr().append(parse_xml(f'<w:cantSplit {nsdecls("w")}/>'))
+    table = reading.items(document)[-1]
+    assert "keep_together" not in table
+    assert table["rows"] == [[[{"text": "a", "keep_with_next": True}], "b"], ["c", "d"]]
+
+
 def test_a_paragraph_inside_a_field_of_several_paragraphs_says_field():
     document = docx.Document()
     first, middle, last, after = (document.add_paragraph() for _ in range(4))

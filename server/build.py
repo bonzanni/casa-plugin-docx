@@ -134,7 +134,30 @@ def new_document(base: bytes | None = None, page: dict | None = None):
                 body.remove(child)
     _drop_annotations(document.part)
     _forget_properties(document)
+    drop_unused_links(document)
     return document
+
+
+def drop_unused_links(document) -> int:
+    """Remove the links and pictures nothing in the document uses any more, and return how many went: an
+    edit takes away the text that used one and leaves its address, or its file, behind. Looks at the main
+    part and the parsed parts it relates to (headers, footers, comments, ...); touches no other kind of
+    relationship. A picture no relationship reaches is not saved."""
+    main = document.part
+    parts = {id(part): part for part in
+             (main, *(rel.target_part for rel in main.rels.values() if not rel.is_external))
+             if isinstance(part, XmlPart)}
+    return sum(_drop_unused(part, part.element) for part in parts.values())
+
+
+def _drop_unused(part, root) -> int:
+    """Remove the part's links and pictures whose id is the value of no attribute at all in ``root``."""
+    links = {rel_id for rel_id, rel in part.rels.items() if rel.reltype in (RT.HYPERLINK, RT.IMAGE)}
+    if links:
+        links.difference_update(*(el.attrib.values() for el in root.iter("*")))
+    for rel_id in links:
+        del part.rels[rel_id]
+    return len(links)
 
 
 def _forget_properties(document) -> None:
@@ -146,6 +169,9 @@ def _forget_properties(document) -> None:
             setattr(properties, name, "")
     properties.revision = 1
     properties.created = properties.modified = datetime.now(timezone.utc).replace(tzinfo=None)
+    package = document.part.package
+    for rel_id in [rel_id for rel_id, rel in package.rels.items() if rel.reltype == RT.THUMBNAIL]:
+        del package.rels[rel_id]        # a preview picture of the earlier document's first page
 
 
 def _drop_annotations(main) -> None:
@@ -163,13 +189,14 @@ def _drop_annotations(main) -> None:
                 if child.get(qn("w:type")) not in _SEPARATORS:
                     root.remove(child)
         if not parsed:
+            _drop_unused(part, root)
             part._blob = etree.tostring(root, encoding="UTF-8", xml_declaration=True, standalone=True)
 
 
 @contextmanager
 def _dropping_links(part, root):
-    """Drop the relationships (links, pictures) that only what is removed meanwhile from ``root`` used:
-    they would carry their addresses and files along. Headers and footers stay."""
+    """Drop the relationships of every kind (charts and embedded files too, which ``drop_unused_links``
+    leaves alone) that only what is removed meanwhile from ``root`` used. Headers and footers stay."""
     before = _links(root)
     yield
     for rel_id in before - _links(root):

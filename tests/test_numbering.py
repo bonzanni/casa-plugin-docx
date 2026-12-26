@@ -238,3 +238,16 @@ def test_a_deleted_paragraph_before_a_table_goes_when_none_of_its_text_survives(
         '</w:body>')
     gone, stays = body[0], body[2]
     assert wml.joins_next(gone) and not wml.joins_next(stays)
+
+
+def test_a_mark_that_prints_counts_as_text_left_before_a_table():
+    w = corpus.W
+    mark = '<w:pPr><w:rPr><w:del w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>'
+    table = '<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>'
+    body = parse_xml(
+        f'<w:body {w}>'
+        f'<w:p>{mark}<w:r><w:noBreakHyphen/></w:r></w:p>{table}'
+        f'<w:p>{mark}<w:r><w:rPr><w:b/></w:rPr><w:commentReference w:id="3"/></w:r></w:p>{table}'
+        f'<w:p>{mark}<w:r><w:t></w:t></w:r></w:p>{table}'
+        '</w:body>')
+    assert [wml.joins_next(p) for p in body.findall(wml.W_P)] == [False, True, True]

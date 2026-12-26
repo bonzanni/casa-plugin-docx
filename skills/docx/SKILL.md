@@ -87,7 +87,7 @@ A document is a list of blocks. A field or type that does not exist is refused.
 
 It reads back as 14 items: "Services" is item 6 with number `1`, "Quarrow shall:" item 7 with `1.1`, the two tasks `(a)` and `(b)`, "Fee" item 10 with `2`.
 
-**On a base file:** `base_path` gives a file whose styles, lists, page, header and footer the new document takes; its body text, comments and footnotes are not taken. To see which style and list names it has, open it with `open_docx` first. Without a base, `page` sets size, orientation and margins; with one, the base sets the page.
+**On a base file:** `base_path` gives a file whose styles, lists, page, header and footer the new document takes; its body text, comments and footnotes are not taken, nor its title and the names of who wrote it. What belongs to its layout stays, the wording of headers and footers included. To see which style and list names it has, open it with `open_docx` first. Without a base, `page` sets size, orientation and margins; with one, the base sets the page.
 
 ## Header and footer
 
@@ -167,6 +167,8 @@ It shows the items that changed with two either side, under their new `n`, and:
 - The last paragraph of a document cannot be deleted this way; replace its text.
 - A paragraph that holds a content control, an equation or a one-piece field is refused for a tracked delete or rewrite; the refusal says so. `replace_text` on the words around it still works.
 - Changes other people made stay as they are, pending, next to yours.
+- A comment or bookmark on a paragraph you delete this way stays where it is, and the result names the item in `touched_marks`. Tell the user: once the deletion is accepted the comment marks an empty spot.
+- In one tracked call, a `replace_text` does not find text that an earlier edit of the same call changed: it counts it under `skipped`. Put both changes in one `replace_text`, or make the second in a call of its own.
 - The reading shows the document as if everything were accepted. A paragraph deleted this way stays listed with `"change": "deleted"`.
 
 ## What the plugin does not do

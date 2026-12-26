@@ -100,11 +100,20 @@ def joins_next(p) -> bool:
     return nxt.tag == W_P or (nxt.tag == W_TBL and not _text_survives(p))
 
 
+_PRINTS = {qn("w:" + name) for name in (
+    "t", "noBreakHyphen", "softHyphen", "tab", "br", "cr", "sym", "drawing", "pict", "object",
+    "footnoteReference", "endnoteReference")}
+
+
 def _text_survives(p) -> bool:
+    """Whether anything that prints is left in the paragraph once changes are accepted."""
     gone = (qn("w:del"), qn("w:moveFrom"))
-    for t in p.iter(qn("w:t")):
-        if "".join(t.itertext()) and not any(a.tag in gone for a in t.iterancestors()):
-            return True
+    for run in p.iter(qn("w:r")):
+        if any(above.tag in gone for above in run.iterancestors()):
+            continue
+        for child in run:
+            if child.tag in _PRINTS and (child.tag != qn("w:t") or child.text):
+                return True
     return False
 
 

@@ -65,6 +65,7 @@ def _checked(document, baseline: bytes | None, failure: str):
     """The bytes to store for ``document``, the document they open as and its items. ``failure`` is the
     refusal's sentence frame, with ``{}`` for what went wrong."""
     try:
+        build.drop_unused_links(document)       # an edit leaves the address of a link it removed behind
         out = io.BytesIO()
         document.save(out)
         data = out.getvalue()
@@ -345,7 +346,8 @@ def new_docx(
 def open_docx(path: Annotated[str, Field(description="The file's path in Casa's handoff folder.")]) -> dict:
     """Open a Word file (.docx) from the handoff folder to read, change or pass it on. Returns its doc_id, what
     the file has (styles, lists, header, footer, comments and tracked changes) and its first items, each with
-    the number Word prints. The file itself is never changed: the plugin works on a copy."""
+    the number Word prints (number_approx: true where it may print another). The file itself is never changed:
+    the plugin works on a copy."""
     return open_file(_store(), path)
 
 
@@ -357,7 +359,7 @@ def read_docx(
         contains: Annotated[str, Field(description=(
             "Only items whose text holds this phrase (case matters, no marks), as in clause 4.2."))] = "") -> dict:
     """Read the current version: its paragraphs and tables as items with n, text, style, list, level and the
-    number Word prints. Long documents come in pages: go on with start = next_start until it is null. Use the
+    number Word prints (an item with number_approx: true may print another one). Long documents come in pages: go on with start = next_start until it is null. Use the
     n and the version it returns in edit_docx; an n holds for that version only."""
     return read(_store(), doc_id, start, limit, contains)
 

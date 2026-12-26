@@ -116,22 +116,36 @@ def _visible_border(table):
 
 
 def _table(table, paragraph, has):
-    rows = [[_cell(cell, paragraph, has) for cell in row] for row in wml.table_cells(table)]
+    together = _kept_together(table)
+    cells = list(wml.table_cells(table))
+    rows = [[_cell(cell, paragraph, has, together and r < len(cells)) for cell in row]
+            for r, row in enumerate(cells, 1)]
     item = {"type": "table", "rows": rows}
-    trs = table.findall(qn("w:tr"))
-    if trs and all(wml.on_off(tr.find(qn("w:trPr") + "/" + qn("w:cantSplit"))) for tr in trs):
+    if together:
         item["keep_together"] = True
     return item
 
 
-def _cell(cell, paragraph, has):
+def _kept_together(table) -> bool:
+    """The whole of what the builder writes for ``keep_together``: no row may split, and every paragraph of
+    every row but the last is kept with the next. Rows that merely may not split are not a table kept on
+    one page."""
+    trs = table.findall(qn("w:tr"))
+    if not trs or not all(wml.on_off(tr.find(qn("w:trPr") + "/" + qn("w:cantSplit"))) for tr in trs):
+        return False
+    keep = qn("w:pPr") + "/" + qn("w:keepNext")
+    return all(wml.on_off(p.find(keep)) for tr in trs[:-1] for p in tr.iter(wml.W_P))
+
+
+def _cell(cell, paragraph, has, kept=False):
     content = []
     for block in wml.block_children(cell):
         if block.tag == wml.W_TBL:
             content.append(_table(block, paragraph, has))
         else:
             item = paragraph(block)
-            item.pop("keep_with_next", None)  # in a cell it is how a table is kept together, said on the table
+            if kept:
+                item.pop("keep_with_next", None)    # here it is how the table is kept together, said on the table
             for name in item.get("has", ()):
                 has[name] = None
             if item.get("type") == "page_break":

@@ -108,6 +108,20 @@ def _utc(seconds: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
 
 
+def _record(folder: str) -> dict:
+    """The record of the document in ``folder``, read as it is and checked. A record this plugin
+    would not have written raises one of :data:`_BROKEN`: the purge and the listing then leave the
+    document alone, so that a damaged record is never read as an old date or an empty history."""
+    with open(os.path.join(folder, "meta.json"), encoding="utf-8") as fh:
+        meta = json.load(fh)
+    created, versions = meta["created"], meta["versions"]
+    if type(created) not in (int, float) or not isinstance(meta["filename"], str):
+        raise TypeError("created or filename")
+    if not isinstance(versions, list) or not versions or any(type(v["n"]) is not int for v in versions):
+        raise ValueError("versions")
+    return meta
+
+
 def _write_atomic(path: str, data: bytes) -> None:
     """Write ``path`` through a temp file and ``os.replace``; on any failure the temp file
     goes too, so a failed write leaves no copy outside the recorded history."""
@@ -280,8 +294,7 @@ class Store:
                     if now - entry.stat(follow_symlinks=False).st_mtime > RETENTION_S:
                         shutil.rmtree(entry.path, ignore_errors=True)
                     continue
-                with open(os.path.join(entry.path, "meta.json"), encoding="utf-8") as fh:
-                    expired = now - json.load(fh)["created"] > RETENTION_S
+                expired = now - _record(entry.path)["created"] > RETENTION_S
             except _BROKEN:
                 continue
             if expired:
@@ -300,18 +313,20 @@ class Store:
         one needs to read or change a document: the listing says what exists, it gives no access.
 
         It reads each record as it is and repairs nothing: the reconciling read the other methods
-        use would delete the files of a document whose record is damaged, and a listing must not."""
+        use would delete the files of a document whose record is damaged, and a listing must not.
+        A document with a recorded version whose file is gone (an erase that was interrupted) is
+        counted with the unreadable, not shown as if it could still be read."""
         self.purge_old(now)
         found, unreadable = [], 0
         for name in os.listdir(self._docs):
+            folder = os.path.join(self._docs, name)
             try:
                 if not _ID_RE.match(name):
                     raise ValueError(name)
-                with open(os.path.join(self._docs, name, "meta.json"), encoding="utf-8") as fh:
-                    meta = json.load(fh)
+                meta = _record(folder)
                 created, versions = meta["created"], meta["versions"]
-                if not isinstance(meta["filename"], str):
-                    raise TypeError("filename")
+                if not all(os.path.isfile(os.path.join(folder, f"v{v['n']}.docx")) for v in versions):
+                    raise ValueError("a version file is gone")
                 found.append((-created, meta["filename"], {
                     "filename": meta["filename"], "created": _utc(created), "expires": _utc(created + RETENTION_S),
                     "version": versions[-1]["n"], "versions": len(versions)}))

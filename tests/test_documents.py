@@ -185,6 +185,11 @@ def test_the_listing_is_what_the_erase_removes(store):
 @pytest.mark.parametrize("meta", [None, b"{", b"[]", b"{}", b'{"created": null}',
                                   b'{"filename": "a.docx", "created": 9e9, "highest": 0, "versions": []}',
                                   b'{"filename": 5, "created": 9e9, "highest": 0, "versions": [{"n": 0}]}',
+                                  b'{"filename": "a.docx", "created": false, "highest": 0, "versions": [{"n": 0}]}',
+                                  b'{"filename": "a.docx", "created": true, "highest": 0, "versions": [{"n": 0}]}',
+                                  b'{"filename": "a.docx", "created": "1", "highest": 0, "versions": [{"n": 0}]}',
+                                  b'{"filename": "a.docx", "created": 9e9, "highest": 0, "versions": {"n": 0}}',
+                                  b'{"filename": "a.docx", "created": 9e9, "highest": 0, "versions": [{"n": "0"}]}',
                                   b'{"filename": "a.docx", "created": 1e300, "highest": 0, "versions": [{"n": 0}]}'])
 def test_a_document_whose_record_is_broken_is_counted_and_left_as_it_is(store, meta):
     store.create("good", b"x"); bad = store.create("bad", b"x")
@@ -196,9 +201,25 @@ def test_a_document_whose_record_is_broken_is_counted_and_left_as_it_is(store, m
     assert [d["filename"] for d in listed] == ["good.docx"] and unreadable == 1
     assert sorted(os.listdir(os.path.dirname(path))) == (["v0.docx"] if meta is None else ["meta.json", "v0.docx"])
 
+def test_a_broken_record_is_not_purged_as_if_it_were_old(store):
+    # false and true are numbers to Python: read as a date they would be 1970, and the document would go
+    doc = store.create("a", b"x")
+    folder = os.path.join(store.root, "documents", doc.id)
+    for created in (b"false", b"true", b"null", b'"1"'):
+        with open(os.path.join(folder, "meta.json"), "wb") as fh:
+            fh.write(b'{"filename": "a.docx", "created": ' + created + b', "highest": 0, "versions": [{"n": 0}]}')
+        assert store.purge_old() == 0 and sorted(os.listdir(folder)) == ["meta.json", "v0.docx"]
+
+def test_a_document_with_a_version_file_gone_is_counted_not_listed(store):
+    doc = store.create("a", b"0"); store.add_version(doc.id, b"1"); store.create("b", b"x")
+    os.remove(os.path.join(store.root, "documents", doc.id, "v0.docx"))      # as an interrupted erase leaves it
+    listed, unreadable = store.list_documents()
+    assert [d["filename"] for d in listed] == ["b.docx"] and unreadable == 1
+
 def test_stray_entries_are_counted_as_the_erase_removes_them(store):
     docs = os.path.join(store.root, "documents")
-    os.mkdir(os.path.join(docs, ".staging-abc"))         # left by a crash: a call in progress holds the lock
+    doc = store.create("a", b"x")                        # a whole document under a staging name, as a crash just
+    os.rename(os.path.join(docs, doc.id), os.path.join(docs, ".staging-" + doc.id))   # before the rename leaves it
     with open(os.path.join(docs, "stray.tmp"), "wb"): pass
     assert store.list_documents() == ([], 2)
     assert store.erase_documents() == (0, []) and store.list_documents() == ([], 0)

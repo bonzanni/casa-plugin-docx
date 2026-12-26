@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import re
+from copy import deepcopy
 from zipfile import ZipFile
 
 import docx
@@ -13,6 +14,7 @@ from docx.opc.packuri import PackURI
 from docx.opc.part import Part
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import nsdecls, qn
+from docx.text.paragraph import Paragraph
 from lxml import etree
 
 import build
@@ -20,6 +22,7 @@ import edits
 import inline
 import package_check
 import reading
+import tracked
 import wml
 from fixtures import saved
 from refusal import Refused
@@ -229,6 +232,16 @@ def test_split_shares_ids_with_changes_above_header_bookmark():
     assert p.find(INS)[0].find(qn("w:t")).get(qn("xml:space")) == "preserve"
 
 
+def test_the_splits_and_the_changes_of_several_matches_share_one_run_of_ids():
+    document = clauses()
+    p = document.paragraphs[1]._p
+    p[-1].get_or_add_rPr().append(parse_xml(f'<w:rPrChange {W} w:id="7" {BY}><w:rPr/></w:rPrChange>'))
+    report, _, _ = exercise(document, [{"op": "replace_text", "n": 2, "find": "s", "with": "z", "all": True}])
+    assert report["replace_text"] == [dict(find="s", count=2, skipped=0)]
+    ids = sorted(int(el.get(ID)) for el in p.iter(INS, DEL, qn("w:rPrChange")))
+    assert ids == [7, *range(8, 8 + len(ids) - 1)] and len(ids) == 8
+
+
 @pytest.mark.parametrize("text", ["", "a\tb", "<b>"])
 def test_literal_replacement(text):
     exercise(clauses(), [dict(MATCH, n=1, **{"with": text})])
@@ -270,6 +283,180 @@ def test_no_change():
     report, _, _ = exercise(document, [dict(REPLACE, text="Costs")])
     assert report == dict(elements=[], tracked=dict(author=AUTHOR, changes=0))
     assert etree.tostring(document.element) == before
+
+
+# ---------------------------------------------------------------- a tracked replace_text moves no run past anything
+
+SETTLE = {"op": "replace_text", "find": "pay the", "with": "settle a"}
+
+
+def run(text: str) -> str:
+    return f'<w:r><w:t xml:space="preserve">{text}</w:t></w:r>'
+
+
+def sentence(document, inner: str):
+    """A paragraph with this content at the end of the body."""
+    p = parse_xml(f"<w:p {W}>{inner}</w:p>")
+    build.append(document, [p])
+    return p
+
+
+def commented(document, p, first: int, last: int) -> None:
+    """A comment from run ``first`` to run ``last`` of the paragraph; its reference stands at the end."""
+    if "Comment Reference" not in [style.name for style in document.styles]:
+        document.styles.add_style("Comment Reference", WD_STYLE_TYPE.CHARACTER)
+    runs = Paragraph(p, None).runs
+    document.add_comment(runs[first:last + 1], "Check", author="Reviewer")
+    p.append(next(r for r in p.findall(qn("w:r")) if r.find(qn("w:commentReference")) is not None))
+
+
+def start_between(document):
+    p = sentence(document, run("pay ") + run("the") + run(" fee"))
+    commented(document, p, 1, 2)
+    return p
+
+
+def end_between(document):
+    p = sentence(document, run("pay ") + run("the") + run(" fee"))
+    commented(document, p, 0, 0)
+    return p
+
+
+def bookmark_between(document):
+    return sentence(document, run("pay ") + '<w:bookmarkStart w:id="78" w:name="fee"/>' + run("the") + run(" fee")
+                    + '<w:bookmarkEnd w:id="78"/>')
+
+
+def bookmark_end_and_note_between(document):
+    return sentence(document, '<w:bookmarkStart w:id="78" w:name="pay"/>' + run("pay ") + '<w:bookmarkEnd w:id="78"/>'
+                    + "<!--kept-->" + run("the") + '<w:proofErr w:type="spellStart"/>' + run(" fee"))
+
+
+def canonical(el) -> bytes:
+    return etree.tostring(el, method="c14n")
+
+
+def undone(p, author: str = AUTHOR) -> None:
+    """Reject what the author did in the paragraph: what they inserted goes, what they deleted is text again
+    where it stands."""
+    for change in [el for el in p.iter(INS) if el.get(WHO) == author]:
+        change.getparent().remove(change)
+    for change in [el for el in p.iter(DEL) if el.get(WHO) == author]:
+        for text in change.iter(qn("w:delText")):
+            text.tag = qn("w:t")
+        for child in list(change):
+            change.addprevious(child)
+        change.getparent().remove(change)
+
+
+def taken(p, author: str = AUTHOR):
+    """A copy of the paragraph with what the author did accepted: what they deleted goes, what they inserted
+    stays where it stands."""
+    p = deepcopy(p)
+    for change in [el for el in p.iter(DEL) if el.get(WHO) == author]:
+        change.getparent().remove(change)
+    for change in [el for el in p.iter(INS) if el.get(WHO) == author]:
+        for child in list(change):
+            change.addprevious(child)
+        change.getparent().remove(change)
+    return p
+
+
+def said(p) -> str:
+    return "".join(t.text for t in p.iter(qn("w:t")))
+
+
+def layout(p) -> list[str]:
+    """The text of the paragraph and what stands between it, in order: text that touches is one text."""
+    out = []
+    for el in p.iter():
+        if el.tag in (qn("w:t"), qn("w:delText")):
+            if out and not out[-1].startswith("<"):
+                out[-1] += el.text
+            else:
+                out.append(el.text)
+        elif isinstance(el.tag, str) and el.tag in (qn("w:commentRangeStart"), qn("w:commentRangeEnd"),
+                                                     qn("w:commentReference"), qn("w:bookmarkStart"),
+                                                     qn("w:bookmarkEnd")):
+            out.append(f"<{etree.QName(el).localname}>")
+    return out
+
+
+@pytest.mark.parametrize("shape", [start_between, end_between, bookmark_between, bookmark_end_and_note_between])
+def test_replace_text_with_something_between_its_runs_is_undone_exactly(shape):
+    document = clauses()
+    p = shape(document)
+    twin = copy_of(document)
+    before, places = canonical(p), layout(p)
+    report = edits.apply(document, [SETTLE], track=TRACK)
+    check_xml(document, report)
+    assert report["tracked"] == dict(author=AUTHOR, changes=3)       # two stretches deleted, one text inserted
+    assert [el.tag for el in p.iter(INS, DEL)] == [DEL, INS, DEL]
+    assert [said(el) for el in p.iter(INS)] == ["settle a"]
+    edits.apply(twin, [SETTLE])
+    accepted = taken(p)
+    assert said(accepted) == said(twin.element.body.findall(qn("w:p"))[-1]) == "settle a fee"
+    assert layout(accepted) == [{"pay ": "settle a", "the fee": " fee"}.get(text, text) for text in places]
+    undone(p)
+    assert canonical(p) == before
+
+
+def test_replace_text_from_before_a_comment_into_it_leaves_the_comment_on_its_text():
+    # the split of "the fee" stays after rejecting, so the comparison is by what stands where
+    document = clauses()
+    p = sentence(document, run("pay ") + run("the fee"))
+    commented(document, p, 1, 1)
+    places = layout(p)
+    assert places == ["pay ", "<commentRangeStart>", "the fee", "<commentRangeEnd>", "<commentReference>"]
+    report = edits.apply(document, [SETTLE], track=TRACK)
+    check_xml(document, report)
+    assert layout(taken(p)) == ["settle a", "<commentRangeStart>", " fee", "<commentRangeEnd>", "<commentReference>"]
+    undone(p)
+    assert layout(p) == places
+
+
+OTHERS = f'<w:ins w:id="71" {BY}>'
+
+
+@pytest.mark.parametrize("inner, tags", [
+    (run("pay ") + f'{OTHERS}{run("the")}</w:ins>' + run(" fee"), ["del", "ins", "ins", "r"]),
+    (f'{OTHERS}{run("pay ")}</w:ins>' + run("the") + run(" fee"), ["ins", "del", "r"]),
+    (f'<w:hyperlink w:anchor="top">{run("pay ")}</w:hyperlink>' + run("the") + run(" fee"), ["hyperlink", "del", "r"]),
+    (run("pay ") + f'<w:hyperlink w:anchor="top">{run("the")}</w:hyperlink>' + run(" fee"),
+     ["del", "ins", "hyperlink", "r"]),
+    (run("pay ") + "<w:r/>" + run("the") + run(" fee"), ["del", "ins", "r", "del", "r"]),
+])
+def test_runs_that_do_not_stand_side_by_side_are_deleted_each_where_it_stands(inner, tags):
+    document = clauses()
+    p = sentence(document, inner)
+    before = canonical(p)
+    marker = tracked.Marker(document, AUTHOR)
+    tracked.replace_runs([r for r in p.iter(qn("w:r")) if len(r)][:2], "settle a", marker)
+    assert marker.changes == 3 and [etree.QName(child).localname for child in p] == tags
+    package_check.check(saved(document))
+    assert said(taken(p)) == "settle a fee"
+    undone(p)
+    assert canonical(p) == before
+
+
+@pytest.mark.parametrize("inner", [
+    run("pay ") + f'{OTHERS}{run("the")}</w:ins>' + run(" fee"),
+    f'<w:hyperlink w:anchor="top">{run("pay ")}</w:hyperlink>' + run("the") + run(" fee"),
+])
+def test_a_call_finds_no_match_from_one_parent_into_another(inner):
+    document = clauses()
+    p = sentence(document, inner)
+    before = canonical(p)
+    with pytest.raises(Refused, match="'pay the' was not found in the document. It occurs 1 time"):
+        edits.apply(document, [SETTLE], track=TRACK)
+    assert canonical(p) == before
+
+
+def test_runs_side_by_side_share_one_deletion():
+    document = clauses()
+    p = sentence(document, run("pay ") + run("the") + run(" fee"))
+    report = edits.apply(document, [SETTLE], track=TRACK)
+    assert report["tracked"]["changes"] == 2 and [len(el) for el in p.iter(DEL)] == [2]
 
 
 TABLE = dict(type="table", rows=[["x"]])

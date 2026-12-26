@@ -41,6 +41,7 @@ from numbering import Numbering
 from refusal import Refused
 
 W_ID, W_INS, W_NUM_PR, W_SECT_PR, W_TC_PR = (qn(f"w:{name}") for name in ("id", "ins", "numPr", "sectPr", "tcPr"))
+W_AUTHOR = qn("w:author")
 
 _SET = ("style", "list", "level", "restart", "align", "keep_with_next", "page_break_before")
 _KEYS = {       # op: (the keys it needs, the keys it may have)
@@ -66,6 +67,7 @@ class _Call:
     items: list                 # the items of the version read; item n is items[n - 1]
     numbers: dict               # item -> n
     in_field: set = field(init=False)   # the paragraphs of the version read that begin inside a field
+    ids: tracked.Ids = field(init=False)    # new w:id values, above every id of the package
     marker: tracked.Marker | None = None
     lists: object = None        # build.Lists, made once the check has passed
     after: dict = field(default_factory=dict)       # n -> the last block this call put after item n
@@ -79,6 +81,7 @@ class _Call:
 
     def __post_init__(self):
         self.in_field = _in_field(self.body)
+        self.ids = tracked.Ids(self.document)
 
 
 def apply(document, edits: list, *, lists: dict | None = None, track: dict | None = None) -> dict:
@@ -100,7 +103,7 @@ def apply(document, edits: list, *, lists: dict | None = None, track: dict | Non
         if (not isinstance(track, dict) or set(track) != {"author"}
                 or not isinstance(track["author"], str) or not track["author"].strip()):
             raise Refused("Give track just one key, author, with a non-empty name.")
-        call.marker = tracked.Marker(document, track["author"])
+        call.marker = tracked.Marker(document, track["author"], ids=call.ids)
     _check(call, edits)
     call.lists = build.Lists(document, lists)
     open_fields = _open_fields(call.body)
@@ -409,9 +412,24 @@ def _in_field(container) -> set:
     return wml.starting_inside_a_field(list(wml.paragraphs(container)))
 
 
+def _revised(elements, apart=None) -> bool:
+    """Whether someone's tracked revision is among the elements or inside them, what is inside ``apart``
+    aside. In the parts that hold a document's text every revision element names its author (an insertion,
+    a deletion, a move, a change of the properties of a run, a paragraph, a section, a table, a row or a
+    cell, an inserted, deleted or merged row or cell, a change of numbering, a conflict) and nothing else
+    does, so the kinds are not listed here."""
+    for root in elements:
+        if isinstance(root.tag, str):
+            for el in root.iter("*"):
+                if el.get(W_AUTHOR) is not None and all(above is not apart for above in el.iterancestors()):
+                    return True
+    return False
+
+
 def _mark(p) -> list[str]:
-    """What a paragraph holds in its own mark: someone's tracked insertion or deletion of the paragraph."""
-    return ["change"] if wml.mark_change(p) else []
+    """What a paragraph holds in its own properties, which stay when it gets a new text: someone's tracked
+    insertion or deletion of the paragraph, or tracked change of its properties or of its mark's look."""
+    return ["change"] if _revised(p.findall(W_PPR)) else []
 
 
 def _content(call: _Call, p) -> list[str]:
@@ -421,16 +439,22 @@ def _content(call: _Call, p) -> list[str]:
     kinds = set() if _is_page_break(p) else set(inline.read(p)[1])
     if p in call.in_field:
         kinds.add("field")
+    if _revised(child for child in p if child.tag != W_PPR):
+        kinds.add("change")     # also a revision the reading has no name for
     return sorted(kinds, key=inline.HAS_ORDER.index)
 
 
-def _held(call: _Call, paragraphs, keeps=None) -> list[str]:
-    """What is lost with the paragraphs, each kind once: what their content holds and what their marks
-    hold, the mark of ``keeps`` aside, a paragraph that stays and only gets a new text."""
+def _held(call: _Call, paragraphs, whole=(), keeps=None) -> list[str]:
+    """What is lost with the paragraphs, each kind once: what their content holds and what their own
+    properties hold, the properties of ``keeps`` aside, a paragraph that stays and only gets a new text.
+    ``whole`` is the elements that go as a whole (an item, what a cell held): a tracked revision anywhere
+    in them is lost too, in the properties of a table, a row or a cell as well."""
     kinds = {}
     for p in paragraphs:
         mark = [] if p is keeps else _mark(p)
         kinds.update(dict.fromkeys(sorted({*_content(call, p), *mark}, key=inline.HAS_ORDER.index)))
+    if _revised(whole, apart=None if keeps is None else keeps.find(W_PPR)):
+        kinds.setdefault("change")
     return list(kinds)
 
 
@@ -570,7 +594,7 @@ def _replace(call: _Call, edit: dict) -> None:
             _lost(call, n, old, inline.read(item)[1], _mark(item))
         call.changed.append(item)
         return
-    old = _held(call, _paragraphs(item))
+    old = _held(call, _paragraphs(item), [item])
     (new,) = _new_items(call, [edit["block"]], item.addprevious)
     _put_anchors(call, _take_anchors([item]), _paragraphs(new)[0])
     item.getparent().remove(item)
@@ -634,7 +658,7 @@ def _set_cell(call: _Call, edit: dict) -> None:
     keeps = None        # with a text, the cell's first paragraph stays and is rewritten
     if "text" in edit:
         keeps = next((block for block in wml.block_children(cell) if block.tag == wml.W_P), None)
-    old = _held(call, wml.paragraphs(cell), keeps)
+    old = _held(call, wml.paragraphs(cell), content, keeps)
     if "text" in edit:
         new = [OxmlElement("w:p") if keeps is None else keeps]
         _rewrite(call, new[0], inline.parse(edit["text"]), content)
@@ -663,12 +687,12 @@ def _replace_text(call: _Call, edit: dict) -> None:
         _refuse_matches(edit, count, skipped)
     for p, item, matches, _ in found:
         if matches:
-            marks = [kind for kind in (*inline.read(p)[1], *_mark(p)) if kind in _MARKS]
+            marks = [kind for kind in (*_content(call, p), *_mark(p)) if kind in _MARKS]
             for match in matches:
                 if call.marker:
-                    tracked.replace_runs(isolate(match, call.marker), edit["with"], call.marker)
+                    tracked.replace_runs(isolate(match, call.ids), edit["with"], call.marker)
                 else:
-                    _write(isolate(match), pieces)
+                    _write(isolate(match, call.ids), pieces)
             if item is not None:
                 call.changed.append(item)
                 if item in call.numbers:
@@ -754,7 +778,7 @@ def _delete(call: _Call, edits: list) -> None:
         first.addprevious(OxmlElement("w:p"))       # a body needs a paragraph, and the anchors a carrier
     carriers = _carriers(reading.item_elements(call.document), gone)
     for item in sorted(gone, key=gone.get):
-        _lost(call, gone[item], _held(call, _paragraphs(item)))
+        _lost(call, gone[item], _held(call, _paragraphs(item), [item]))
         _put_anchors(call, _take_anchors([item]), carriers[item])
         item.getparent().remove(item)
     call.deleted = len(gone)
@@ -853,14 +877,15 @@ def skipped_matches(p, find: str, *, in_field: bool = False) -> int:
     return _search(p, find, in_field)[1]
 
 
-def isolate(match, marker=None) -> list:
+def isolate(match, ids=None) -> list:
     """Split the runs at the two ends of a match and return the runs (``w:r``) that now hold exactly the
     matched text, in order, still in place. Each piece of a split run keeps the run's properties; a
-    tracked change of them (``w:rPrChange``) is kept on every piece, each copy under a new ``w:id`` above
-    every id of the part. The other matches of the same search stay good, in whatever order they are
-    isolated."""
-    _split_before(match.atoms, match.start, marker)
-    _split_before(match.atoms, match.end, marker)
+    tracked change of them (``w:rPrChange``) is kept on every piece, each copy under a new ``w:id``: from
+    ``ids`` (``tracked.Ids``, above every id of the package), as every call gives it, or else above every
+    id of the paragraph's own part. The other matches of the same search stay good, in whatever order they
+    are isolated."""
+    _split_before(match.atoms, match.start, ids)
+    _split_before(match.atoms, match.end, ids)
     runs = []
     for atom in match.atoms[match.start:match.end]:
         if not runs or runs[-1] is not atom.run:
@@ -967,7 +992,7 @@ def _shown(t) -> str:
     return text if t.get(XML_SPACE) == "preserve" else text.strip(" \t\r\n").replace("\t", " ")
 
 
-def _split_before(atoms: list, k: int, marker) -> None:
+def _split_before(atoms: list, k: int, ids) -> None:
     """Cut a run in two where atom k begins, unless the run begins or ends there: what the run says from
     atom k on moves to a new run after it, and the atoms follow."""
     if not 0 < k < len(atoms) or atoms[k - 1].run is not atoms[k].run:
@@ -991,7 +1016,7 @@ def _split_before(atoms: list, k: int, marker) -> None:
     rest.extend(moving)
     run.addnext(rest)
     for change in rest.iter(W_RPR_CHANGE):
-        change.set(W_ID, marker.next_id() if marker else str(wml.max_id(run.getroottree().getroot()) + 1))
+        change.set(W_ID, ids.next_id() if ids else str(wml.max_id(run.getroottree().getroot()) + 1))
     for atom in atoms[k:]:
         if atom.run is not run:
             break

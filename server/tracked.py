@@ -1,6 +1,7 @@
 """Write Word revisions without removing old runs, review marks or paragraph properties.
 
-One Marker dates a call and allocates package-wide ids for both revisions and split formatting changes.
+One Ids gives a call its new ids, above every id of the package, for revisions and for the formatting
+changes of split runs alike; one Marker signs and dates the revisions of a tracked call.
 """
 from __future__ import annotations
 
@@ -48,10 +49,25 @@ def _ids(document):
                     continue
 
 
-class Marker:
-    """Author, date and fresh ids for the tracked changes of one call."""
+class Ids:
+    """New ``w:id`` values for one call, above every id of the package, whichever part it is in. The
+    package is read when the first is asked for, so a call that needs none does not read it."""
 
-    def __init__(self, document, author: str, now: datetime | None = None):
+    def __init__(self, document):
+        self._document = document
+        self._last = None
+
+    def next_id(self) -> str:
+        if self._last is None:
+            self._last = max(0, max(_ids(self._document), default=0))
+        self._last += 1
+        return str(self._last)
+
+
+class Marker:
+    """Author, date and new ids for the tracked changes of one call; the ids are the call's (``ids``)."""
+
+    def __init__(self, document, author: str, now: datetime | None = None, ids: Ids | None = None):
         try:
             OxmlElement("w:ins", attrs={qn("w:author"): author})
         except ValueError:
@@ -60,11 +76,10 @@ class Marker:
         instant = now or datetime.now(timezone.utc)
         self.date = instant.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.changes = 0
-        self._last = max(0, max(_ids(document), default=0))
+        self._ids = ids or Ids(document)
 
     def next_id(self) -> str:
-        self._last += 1
-        return str(self._last)
+        return self._ids.next_id()
 
     def _change(self, tag):
         self.changes += 1
@@ -122,16 +137,23 @@ def check_deletion(p, *, mark=True, where="the paragraph") -> list:
 
 
 def _delete_runs(runs, marker):
-    change = marker.dele()
-    runs[0].addprevious(change)
+    """Mark the runs, given in document order, as deleted where they stand, and return the first mark. No
+    run is moved past anything: the runs of a stretch that stand side by side share one ``w:del``, and
+    whatever stands between two runs (the anchor of a comment or a bookmark, the edge of a link or of
+    someone's insertion) begins a new one, so that rejecting gives back every run in its place."""
+    first = change = None
     for run in runs:
+        if change is None or run.getprevious() is not change:
+            change = marker.dele()
+            run.addprevious(change)
+            first = change if first is None else first
         for child in run:
             if child.tag == W_T:
                 child.tag = qn("w:delText")
             elif child.tag == W_INSTR_TEXT:
                 child.tag = qn("w:delInstrText")
         change.append(run)
-    return change
+    return first
 
 
 def _separate_reference(run, marker):
@@ -170,6 +192,8 @@ def replace_paragraph(p, pieces, marker) -> None:
 
 
 def replace_runs(runs: list, new_text: str, marker) -> None:
+    """Mark the runs as deleted where they stand and put ``new_text`` as an insertion after the first
+    stretch of them."""
     removed = _delete_runs(runs, marker)
     if not new_text:
         return

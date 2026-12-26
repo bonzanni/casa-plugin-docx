@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import random
+import zipfile
 
 import docx
 import pytest
@@ -19,6 +20,7 @@ import headers
 import inline
 import package_check
 import reading
+import tracked
 import wml
 from fixtures import saved
 from refusal import Refused
@@ -1333,6 +1335,181 @@ def test_a_match_does_not_span_runs_when_one_carries_a_tracked_change_of_its_loo
     assert texts(runs) == ["Payment ", "t", "ERM", "s", " ", "hold"]
     assert [len(r.findall(f'{qn("w:rPr")}/{qn("w:rPrChange")}')) for r in runs] == [0, 1, 1, 1, 0, 0]
     assert report["touched_marks"] == [{"n": 2, "what": ["change"]}]
+
+
+# ---------------------------------------------------------------- any tracked revision an item holds
+
+CHANGE_OF = f'w:id="40" {BY}'
+REVISED = {     # paragraph properties that hold someone's tracked revision, by what it is
+    "paragraph properties": f'<w:pPr><w:jc w:val="center"/><w:pPrChange {CHANGE_OF}><w:pPr/></w:pPrChange></w:pPr>',
+    "the mark's look": f'<w:pPr><w:rPr><w:b/><w:rPrChange {CHANGE_OF}><w:rPr/></w:rPrChange></w:rPr></w:pPr>',
+    "the numbering": ('<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="0"/>'
+                      f'<w:ins {CHANGE_OF}/></w:numPr></w:pPr>'),
+}
+ONLY_CHANGE = [{"n": 3, "what": ["change"]}]
+
+
+def with_revised(properties: str):
+    """Three items; the third is a paragraph of plain text whose properties hold a tracked revision."""
+    document = plain(2)
+    p = para(document, properties + run_xml("The court has jurisdiction."))
+    assert inline.read(p)[1] == [] and wml.mark_change(p) is None
+    return document, p
+
+
+@pytest.mark.parametrize("what", REVISED)
+def test_removing_a_paragraph_with_a_tracked_change_of_its_properties_says_so(what):
+    for edit in ({"op": "delete", "n": 3}, {"op": "replace", "n": 3, "block": {"text": "New"}}):
+        document, _ = with_revised(REVISED[what])
+        report = apply(document, [edit])
+        assert report["dropped"] == ONLY_CHANGE and report["touched_marks"] == ONLY_CHANGE
+
+
+@pytest.mark.parametrize("what", REVISED)
+def test_a_new_text_keeps_a_tracked_change_of_the_properties_and_names_it_as_touched(what):
+    for edit in ({"op": "replace", "n": 3, "text": "The court decides."},
+                 {"op": "replace_text", "find": "court", "with": "judge"}):
+        document, p = with_revised(REVISED[what])
+        before = etree.tostring(p.find(qn("w:pPr")))
+        report = apply(document, [edit])
+        assert etree.tostring(p.find(qn("w:pPr"))) == before
+        assert "dropped" not in report and report["touched_marks"] == ONLY_CHANGE
+
+
+@pytest.mark.parametrize("inner", [
+    f'<w:r><w:rPr><w:ins {CHANGE_OF}/></w:rPr><w:t>The court has jurisdiction.</w:t></w:r>',
+    (f'<w:customXmlInsRangeStart {CHANGE_OF}/>{run_xml("The court has jurisdiction.")}'
+     '<w:customXmlInsRangeEnd w:id="40"/>'),
+])
+def test_a_tracked_revision_the_reading_does_not_name_is_still_dropped_with_the_text(inner):
+    for edit in ({"op": "replace", "n": 3, "text": "The court decides."}, {"op": "delete", "n": 3}):
+        document = plain(2)
+        p = para(document, inner)
+        assert "change" not in inline.read(p)[1]
+        report = apply(document, [edit])
+        assert [entry for entry in report["dropped"] if "change" in entry["what"]] and len(report["dropped"]) == 1
+        assert report["touched_marks"] == ONLY_CHANGE
+
+
+def revised_table(what: str):
+    """Three items; the second is a table of plain cells that holds one tracked revision in its properties."""
+    document = written([{"text": "one"}, {"type": "table", "rows": TABLE}, {"text": "last"}])
+    table = element(document, 2)
+    row = table.findall(qn("w:tr"))[1]
+    if what == "table properties":
+        table.find(qn("w:tblPr")).append(parse_xml(f'<w:tblPrChange {W} {CHANGE_OF}><w:tblPr/></w:tblPrChange>'))
+    elif what == "an inserted row":
+        row.insert(0, parse_xml(f'<w:trPr {W}><w:ins {CHANGE_OF}/></w:trPr>'))
+    elif what == "cell properties":
+        cell = row.findall(qn("w:tc"))[1]
+        cell.find(qn("w:tcPr")).append(parse_xml(f'<w:tcPrChange {W} {CHANGE_OF}><w:tcPr/></w:tcPrChange>'))
+    assert all(inline.read(p)[1] == [] for p in paragraphs_of(table))
+    return document
+
+
+TABLE_REVISIONS = ["table properties", "an inserted row", "cell properties"]
+
+
+@pytest.mark.parametrize("what", TABLE_REVISIONS)
+def test_removing_a_table_with_a_tracked_change_of_its_properties_says_so(what):
+    for edit in ({"op": "delete", "n": 2}, {"op": "replace", "n": 2, "block": {"text": "New"}}):
+        document = revised_table(what)
+        report = apply(document, [edit])
+        only = [{"n": 2, "what": ["change"]}]
+        assert report["dropped"] == only and report["touched_marks"] == only
+
+
+@pytest.mark.parametrize("what", TABLE_REVISIONS)
+def test_writing_a_cell_leaves_and_does_not_name_the_revisions_of_the_table_around_it(what):
+    document = revised_table(what)
+    revision = next(el for el in element(document, 2).iter() if el.get(qn("w:author")))
+    report = apply(document, [{"op": "set_cell", "n": 2, "row": 2, "col": 2, "text": "200"}])
+    assert revision.getparent() is not None and report == {"elements": [element(document, 2)]}
+
+
+@pytest.mark.parametrize("what", REVISED)
+def test_set_cell_names_a_tracked_change_of_the_properties_it_removes_and_keeps(what):
+    change = parse_xml(f"<w:p {W}>{REVISED[what]}</w:p>")[0]
+    only = [{"n": 1, "what": ["change"]}]
+    for at, new, dropped in ((1, {"text": "x"}, True), (0, {"text": "x"}, False),
+                             (0, {"blocks": [{"text": "x"}]}, True)):
+        document = written([{"type": "table", "rows": [[["one", "two"], "other"]]}])
+        cell = next(wml.table_cells(element(document, 1)))[0]
+        p = cell.findall(qn("w:p"))[at]
+        for old in p.findall(qn("w:pPr")):
+            p.remove(old)
+        p.insert(0, parse_xml(etree.tostring(change)))
+        report = apply(document, [{"op": "set_cell", "n": 1, "row": 1, "col": 1, **new}])
+        assert report.get("dropped") == (only if dropped else None), (at, new)
+        assert report["touched_marks"] == only
+        assert (p.getparent() is not None) == (not dropped)
+
+
+def test_set_cell_names_the_revision_of_a_table_inside_the_cell():
+    document = written([{"type": "table", "rows": [["one", "other"]]}])
+    cell = next(wml.table_cells(element(document, 1)))[0]
+    inner = parse_xml(f'<w:tbl {W}><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblPrChange {CHANGE_OF}><w:tblPr/>'
+                      '</w:tblPrChange></w:tblPr><w:tblGrid><w:gridCol w:w="1000"/></w:tblGrid>'
+                      f'<w:tr><w:tc><w:tcPr><w:tcW w:w="1000" w:type="dxa"/></w:tcPr><w:p>{run_xml("in")}</w:p></w:tc>'
+                      '</w:tr></w:tbl>')
+    cell.find(qn("w:p")).addnext(inner)
+    inner.addnext(parse_xml(f"<w:p {W}/>"))
+    report = apply(document, [{"op": "set_cell", "n": 1, "row": 1, "col": 1, "text": "x"}])
+    only = [{"n": 1, "what": ["change"]}]
+    assert report["dropped"] == only and report["touched_marks"] == only
+
+
+# ---------------------------------------------------------------- ids of a split are new in the whole package
+
+def package_ids(document, *names: str) -> list[int]:
+    """The w:id of every element of these names in every part of the stored file."""
+    found = []
+    with zipfile.ZipFile(io.BytesIO(saved(document))) as package:
+        for name in package.namelist():
+            if name.endswith(".xml"):
+                root = etree.fromstring(package.read(name))
+                found += [int(el.get(qn("w:id"))) for el in root.iter(*(qn(f"w:{one}") for one in names))]
+    return found
+
+
+def with_a_revision_in_the_header():
+    """A body run with a tracked change of its look under id 7, and an insertion under id 8 in the header."""
+    document = written([{"text": "plain"}])
+    headers.set_text(document, "header", "Top")
+    document = reopened(document)
+    header = next(rel.target_part.element for rel in document.part.rels.values() if rel.reltype == RT.HEADER)
+    header.find(qn("w:p")).append(parse_xml(f'<w:ins {W} w:id="8" {BY}>{run_xml(" draft")}</w:ins>'))
+    p = para(document, run_xml("one two three", f'<w:b/><w:rPrChange w:id="7" {BY}><w:rPr/></w:rPrChange>'))
+    return document, p
+
+
+def test_a_split_takes_ids_no_other_part_of_the_package_uses():
+    document, p = with_a_revision_in_the_header()
+    apply(document, [{"op": "replace_text", "find": "two", "with": "2"}])
+    assert [int(el.get(qn("w:id"))) for el in p.iter(qn("w:rPrChange"))] == [7, 9, 10]
+    assert sorted(package_ids(document, "ins", "del", "rPrChange")) == [7, 8, 9, 10]
+
+
+def test_a_call_that_splits_no_tracked_run_does_not_read_the_package_for_ids(monkeypatch):
+    def read(document):
+        raise AssertionError("the package was read for its ids")
+
+    monkeypatch.setattr(tracked, "_ids", read)
+    document = agreement()
+    apply(document, [{"op": "replace_text", "find": "los", "with": "LOS"}, {"op": "delete", "n": 2},
+                     {"op": "insert", "at": "end", "blocks": [{"text": "New"}]},
+                     {"op": "replace", "n": 3, "text": "Reach"}])
+    assert shown(document)[-2:] == ["CLOSing", "New"]
+    document, _ = with_a_revision_in_the_header()
+    with pytest.raises(AssertionError, match="read for its ids"):
+        edits.apply(document, [{"op": "replace_text", "find": "two", "with": "2"}])
+
+
+def test_isolate_on_its_own_takes_ids_above_those_of_the_part():
+    p = paragraph(run_xml("one two", f'<w:rPrChange w:id="7" {BY}><w:rPr/></w:rPrChange>'))
+    (match,) = edits.find_matches(p, "two")
+    edits.isolate(match)
+    assert [el.get(qn("w:id")) for el in p.iter(qn("w:rPrChange"))] == ["7", "8"]
 
 
 # ---------------------------------------------------------------- many calls made at random

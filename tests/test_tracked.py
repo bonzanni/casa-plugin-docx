@@ -579,3 +579,13 @@ def test_references_at_both_ends_of_one_run_stay_on_their_sides():
     edits.apply(document, [dict(op="replace", n=1, text="New")], track=TRACK)
     undone(p)
     assert layout(p) == ["<commentReference>", "middle", "<commentReference>"]
+
+
+@pytest.mark.parametrize("operation", [dict(op="replace", n=1, text="New"), dict(op="delete", n=1)])
+def test_a_reference_after_a_mark_that_prints_nothing_still_stands_before_the_text(operation):
+    document = clauses()
+    p = paragraph_of(document, '<w:r><w:lastRenderedPageBreak/><w:commentReference w:id="7"/>'
+                               '<w:t>The fee is due.</w:t></w:r>')
+    edits.apply(document, [operation], track=TRACK)
+    undone(p)
+    assert layout(p) == ["<commentReference>", "The fee is due."]

@@ -156,15 +156,20 @@ def _delete_runs(runs, marker):
     return first
 
 
+_NO_TEXT = qn("w:lastRenderedPageBreak")
+
+
 def _separate_reference(run, marker):
     """Leave the references outside the deletion even when they share a run with text: those that stood
     before the run's text go to a run before it, the others to a run after it."""
     content = [child for child in run if child.tag != W_RPR]
-    lead = 0
-    while content[lead].tag == W_COMMENT_REFERENCE:
+    lead = 0        # where the run's text begins: a mark that prints nothing and an empty text are not text
+    while lead < len(content) and (content[lead].tag in (W_COMMENT_REFERENCE, _NO_TEXT)
+                                   or content[lead].tag == W_T and not content[lead].text):
         lead += 1
+    before = [child for child in content[:lead] if child.tag == W_COMMENT_REFERENCE]
     later = [child for child in content[lead:] if child.tag == W_COMMENT_REFERENCE]
-    for references, put in ((content[:lead], run.addprevious), (later, run.addnext)):
+    for references, put in ((before, run.addprevious), (later, run.addnext)):
         if references:
             holder = OxmlElement("w:r")
             props = run.find(W_RPR)

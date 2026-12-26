@@ -42,6 +42,7 @@ LOCK_NAME = "documents.lock"
 
 _ID_RE = re.compile(r"^[0-9a-f]{16}$")
 _STAGING = ".staging-"
+_BROKEN = (OSError, ValueError, KeyError, IndexError, TypeError)   # what reading a damaged meta.json raises
 
 _table_guard = threading.Lock()
 _thread_locks: dict[str, threading.RLock] = {}   # lock path -> the lock between this process's threads
@@ -101,6 +102,10 @@ def docx_name(name: str | None) -> str:
     if name.lower().endswith(".docx"):
         return name
     return casa_handoff.clean_filename(name.rstrip(". ") + ".docx", "document.docx")
+
+
+def _utc(seconds: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
 
 
 def _write_atomic(path: str, data: bytes) -> None:
@@ -276,13 +281,35 @@ class Store:
                         shutil.rmtree(entry.path, ignore_errors=True)
                     continue
                 with open(os.path.join(entry.path, "meta.json"), encoding="utf-8") as fh:
-                    created = json.load(fh)["created"]
-            except (OSError, ValueError, KeyError):
+                    expired = now - json.load(fh)["created"] > RETENTION_S
+            except _BROKEN:
                 continue
-            if now - created > RETENTION_S:
+            if expired:
                 shutil.rmtree(entry.path, ignore_errors=True)
                 removed += 1
         return removed
+
+    @_under_lock
+    def list_documents(self, now: float | None = None) -> tuple[list[dict], int]:
+        """What is stored once the expired documents are gone, newest first, and how many other
+        entries the folder holds that cannot be read as a document; the erase removes those too.
+        Staging directories count among them: a call that makes one holds the lock until it is
+        gone, so one seen here was left by a crash.
+
+        An entry has no id. Every agent that has the plugin shares this store, and an id is all
+        one needs to read or change a document: the listing says what exists, it gives no access."""
+        self.purge_old(now)
+        found, unreadable = [], 0
+        for name in os.listdir(self._docs):
+            try:
+                _, meta = self._meta(name)
+                created, versions = meta["created"], meta["versions"]
+                found.append((-created, meta["filename"], {
+                    "filename": meta["filename"], "created": _utc(created), "expires": _utc(created + RETENTION_S),
+                    "version": versions[-1]["n"], "versions": len(versions)}))
+            except (Refused, *_BROKEN):
+                unreadable += 1
+        return [entry for *_, entry in sorted(found, key=lambda f: f[:2])], unreadable
 
     @_under_lock
     def erase_documents(self) -> tuple[int, list[str]]:

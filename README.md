@@ -23,8 +23,9 @@ Ask the assistant, for example: *"Install the Word plugin from bonzanni/casa-plu
 | `edit_docx` | Insert, replace, delete, re-level, replace words, set a cell, a header or a footer; one call makes one version. Returns the changed items and what was dropped, touched, moved or renumbered |
 | `undo_docx_edit` | Drop the current version and go back to the one before |
 | `export_docx` | Put the current version in the handoff folder for another plugin. Returns the path |
-| `send_docx_to_chat` | Send the current version to the user's chat (at most 20 MB) |
-| `erase_docx_documents` ⚠️ | Casa's `eraseTool`: deletes every working document |
+| `send_docx_to_chat` | Send the current version to the calling agent's own chat with the user (at most 20 MB) |
+| `list_docx_documents` | List every working document, of every agent that uses the plugin: file name, when it was made and expires, versions. No ids |
+| `erase_docx_documents` ⚠️ | Casa's `eraseTool`: deletes every working document, of every agent that uses the plugin |
 
 ⚠️ Protected: Casa asks the user to approve before it runs.
 
@@ -33,6 +34,7 @@ Ask the assistant, for example: *"Install the Word plugin from bonzanni/casa-plu
 ## The model
 
 - A **working document** has an id and versions. The file that came in is version 0 and is never changed; every edit stores a whole new file as the next version.
+- All agents that have the plugin share one store. An id is all it takes to read or change a document, so the listing shows what is stored without ids.
 - A version number always means the same bytes: undo drops a version, and its number is not used again.
 - The body is read as **items**, numbered `n` from 1: each paragraph and each table.
 - An `n` holds for one version. An edit names the version it was read from and is refused when the document has moved on.

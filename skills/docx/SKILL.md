@@ -12,13 +12,21 @@ These tools build, read and change Word files (.docx). They know nothing of what
 1. **Start.** `new_docx` builds a document from blocks. `open_docx` opens an existing file by its path in the handoff folder (`share_inbound_file` for a file the user sent in chat, another plugin's download tool for an attachment or a stored file). Both return a `doc_id` and the first page of the reading.
 2. **Read.** `read_docx` lists the document as items, each with its `n`. Go on with `start` = `next_start` until it is null. Read all of a document before you change its structure.
 3. **Edit.** `edit_docx` with the `version` you read and the `n` of that version. Each call makes one new version; `undo_docx_edit` drops the last one.
-4. **Pass on.** `send_docx_to_chat` shows the file to the user. `export_docx` returns a `handoff_path` for another plugin (to attach to an email, to upload).
+4. **Pass on.** `send_docx_to_chat` shows the file to the user, in your own chat with them. `export_docx` returns a `handoff_path` for another plugin (to attach to an email, to upload).
+
+When another agent handed you the work, your chat is not the one the user wrote in: say in your answer which chat the file is in. If Casa refuses the send because you have no open chat of your own, it says why; then hand the file on with `export_docx`, or say that it was not sent.
 
 A refusal says what was wrong and what to do, and nothing was changed: correct the call, do not repeat it unchanged.
 
 **You never see a page.** The plugin cannot show how the document looks, how many pages it has or where they break. When layout matters, say so to the user and ask them to look at the file, or look at a converted copy with a plugin that can make one.
 
 Documents are kept for 7 days. After that, open the file again.
+
+## Stored documents
+
+All agents that have this plugin share one store. `list_docx_documents` shows what is in it, without ids: you reach a document only with the `doc_id` you were given when it was made or opened.
+
+`erase_docx_documents` deletes everything in the store. Before you call it, list the documents and tell the user what goes, including those you did not make and any `unreadable` entries.
 
 ## Blocks
 

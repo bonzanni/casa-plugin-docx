@@ -7,7 +7,7 @@ import docx_server
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 TOOLS = {"new_docx", "open_docx", "read_docx", "edit_docx", "undo_docx_edit", "export_docx", "send_docx_to_chat",
-         "erase_docx_documents"}
+         "list_docx_documents", "erase_docx_documents"}
 
 
 def _json(*path):

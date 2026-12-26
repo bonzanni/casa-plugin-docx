@@ -109,16 +109,19 @@ def _utc(seconds: float) -> str:
 
 
 def _record(folder: str) -> dict:
-    """The record of the document in ``folder``, read as it is and checked. A record this plugin
-    would not have written raises one of :data:`_BROKEN`: the purge and the listing then leave the
-    document alone, so that a damaged record is never read as an old date or an empty history."""
+    """The record of the document in ``folder``, read as it is and checked for the whole shape this
+    plugin writes: a name, a creation time, and a history that starts at version 0, only goes up
+    and ends at or below the highest number ever given. Anything else raises one of
+    :data:`_BROKEN`: the purge and the listing then leave the document alone, so that a damaged
+    record is never read as an old date or an empty history. The values are believed: a record of
+    the right shape with a wrong date cannot be told from a true one."""
     with open(os.path.join(folder, "meta.json"), encoding="utf-8") as fh:
         meta = json.load(fh)
-    created, versions = meta["created"], meta["versions"]
-    if type(created) not in (int, float) or not isinstance(meta["filename"], str):
-        raise TypeError("created or filename")
-    if not isinstance(versions, list) or not versions or any(type(v["n"]) is not int for v in versions):
-        raise ValueError("versions")
+    created, highest, numbers = meta["created"], meta["highest"], [v["n"] for v in meta["versions"]]
+    if (type(created) not in (int, float) or not isinstance(meta["filename"], str)
+            or any(type(n) is not int for n in [highest, *numbers])
+            or numbers[:1] != [0] or numbers != sorted(set(numbers)) or highest < numbers[-1]):
+        raise ValueError("not a record of this plugin")
     return meta
 
 

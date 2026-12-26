@@ -190,6 +190,7 @@ def test_the_listing_is_what_the_erase_removes(store):
                                   b'{"filename": "a.docx", "created": "1", "highest": 0, "versions": [{"n": 0}]}',
                                   b'{"filename": "a.docx", "created": 9e9, "highest": 0, "versions": {"n": 0}}',
                                   b'{"filename": "a.docx", "created": 9e9, "highest": 0, "versions": [{"n": "0"}]}',
+                                  b'{"filename": "a.docx", "created": 9e9, "highest": 0, "versions": [{"n": true}]}',
                                   b'{"filename": "a.docx", "created": 1e300, "highest": 0, "versions": [{"n": 0}]}'])
 def test_a_document_whose_record_is_broken_is_counted_and_left_as_it_is(store, meta):
     store.create("good", b"x"); bad = store.create("bad", b"x")
@@ -201,18 +202,33 @@ def test_a_document_whose_record_is_broken_is_counted_and_left_as_it_is(store, m
     assert [d["filename"] for d in listed] == ["good.docx"] and unreadable == 1
     assert sorted(os.listdir(os.path.dirname(path))) == (["v0.docx"] if meta is None else ["meta.json", "v0.docx"])
 
-def test_a_broken_record_is_not_purged_as_if_it_were_old(store):
-    # false and true are numbers to Python: read as a date they would be 1970, and the document would go
+@pytest.mark.parametrize("record", [
+    b'{"filename": "a.docx", "created": false, "highest": 0, "versions": [{"n": 0}]}',   # false and true are numbers
+    b'{"filename": "a.docx", "created": true, "highest": 0, "versions": [{"n": 0}]}',    # to Python: 1970 as a date
+    b'{"filename": "a.docx", "created": null, "highest": 0, "versions": [{"n": 0}]}',
+    b'{"filename": "a.docx", "created": "1", "highest": 0, "versions": [{"n": 0}]}',
+    b'{"filename": "a.docx", "created": 1, "highest": 0, "versions": []}',               # old, but not a record of ours
+    b'{"filename": 5, "created": 1, "highest": 0, "versions": [{"n": 0}]}',
+    b'{"filename": "a.docx", "created": 1, "highest": 0, "versions": [{"n": true}]}',
+    b'{"filename": "a.docx", "created": 1, "versions": [{"n": 0}]}',                     # no highest number
+    b'{"filename": "a.docx", "created": 1, "highest": "0", "versions": [{"n": 0}]}',
+    b'{"filename": "a.docx", "created": 1, "highest": 0, "versions": [{"n": 0}, {"n": 1}]}',   # above the highest
+    b'{"filename": "a.docx", "created": 1, "highest": 1, "versions": [{"n": 0}, {"n": 0}]}',   # one number twice
+    b'{"filename": "a.docx", "created": 1, "highest": 1, "versions": [{"n": 1}]}',             # no version 0
+    b'{"filename": "a.docx", "created": 1, "highest": 0, "versions": {"n": 0}}',
+    b'{"filename": "a.docx", "created": 1, "highest": true, "versions": [{"n": 0}]}',
+    b'{"filename": "a.docx", "created": 1, "highest": 1, "versions": [{"n": 0}, {"n": true}]}'])
+def test_a_broken_record_is_not_purged_as_if_it_were_old(store, record):
     doc = store.create("a", b"x")
     folder = os.path.join(store.root, "documents", doc.id)
-    for created in (b"false", b"true", b"null", b'"1"'):
-        with open(os.path.join(folder, "meta.json"), "wb") as fh:
-            fh.write(b'{"filename": "a.docx", "created": ' + created + b', "highest": 0, "versions": [{"n": 0}]}')
-        assert store.purge_old() == 0 and sorted(os.listdir(folder)) == ["meta.json", "v0.docx"]
+    with open(os.path.join(folder, "meta.json"), "wb") as fh: fh.write(record)
+    assert store.purge_old() == 0 and sorted(os.listdir(folder)) == ["meta.json", "v0.docx"]
+    assert store.list_documents() == ([], 1) and sorted(os.listdir(folder)) == ["meta.json", "v0.docx"]
 
-def test_a_document_with_a_version_file_gone_is_counted_not_listed(store):
+@pytest.mark.parametrize("gone", [0, 1])
+def test_a_document_with_a_version_file_gone_is_counted_not_listed(store, gone):
     doc = store.create("a", b"0"); store.add_version(doc.id, b"1"); store.create("b", b"x")
-    os.remove(os.path.join(store.root, "documents", doc.id, "v0.docx"))      # as an interrupted erase leaves it
+    os.remove(os.path.join(store.root, "documents", doc.id, f"v{gone}.docx"))   # as an interrupted erase leaves it
     listed, unreadable = store.list_documents()
     assert [d["filename"] for d in listed] == ["b.docx"] and unreadable == 1
 

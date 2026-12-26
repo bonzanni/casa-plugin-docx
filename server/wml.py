@@ -105,3 +105,22 @@ def max_id(root) -> int:
         if value is not None and value.lstrip("-").isdigit():
             top = max(top, int(value))
     return top
+
+
+def starting_inside_a_field(paragraph_list) -> set:
+    """The paragraphs, of those given in document order, that begin inside a complex field another
+    paragraph opened (the lines of a table of contents, for one): their text is a field's result, which one
+    paragraph alone cannot tell. Counted from ``w:fldChar`` begin and end marks; a deleted mark counts too,
+    since it is still in the file."""
+    inside, depth = set(), 0
+    begin_end = qn("w:fldCharType")
+    for p in paragraph_list:
+        if depth > 0:
+            inside.add(p)
+        for mark in p.iter(qn("w:fldChar")):
+            kind = mark.get(begin_end)
+            if kind == "begin":
+                depth += 1
+            elif kind == "end" and depth > 0:
+                depth -= 1
+    return inside

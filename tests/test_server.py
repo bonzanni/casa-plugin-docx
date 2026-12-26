@@ -441,3 +441,14 @@ def test_the_examples_of_the_skill_do_what_it_says(store):
     assert after["header"] == {"first": "", "other": "FINAL"} and after["items_total"] == 15
     assert after["items"][9] == {"n": 10, "text": "answer questions by telephone.", "list": "clauses", "level": 3,
                                  "number": "(c)"}
+
+
+def test_a_base_the_builder_cannot_work_on_is_refused_and_nothing_is_stored(store, tmp_path, monkeypatch):
+    def broken(base, page):
+        raise IndexError("no section")
+    monkeypatch.setattr(docx_server.build, "new_document", broken)
+    path = in_handoff(tmp_path, "base.docx", simple_docx())
+    with pytest.raises(Refused) as exc:
+        docx_server.new(store, "x", [{"text": "A"}], base_path=path)
+    assert "cannot build on this base file" in exc.value.reason and "Nothing was stored" in exc.value.reason
+    assert [f for f in files_under(os.environ["CLAUDE_PLUGIN_DATA"]) if not f.endswith(".lock")] == []

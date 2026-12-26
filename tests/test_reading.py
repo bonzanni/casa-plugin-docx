@@ -201,3 +201,20 @@ def test_a_table_kept_together_says_so_once():
     build.append(document, build.make(document, blocks, build.Lists(document, None), []))
     table = reading.items(document)[-1]
     assert table["keep_together"] is True and table["rows"] == [["a", "b"], ["c", "d"]]
+
+
+def test_a_paragraph_inside_a_field_of_several_paragraphs_says_field():
+    document = docx.Document()
+    first, middle, last, after = (document.add_paragraph() for _ in range(4))
+    w = nsdecls("w")
+    first._p.append(parse_xml(f'<w:r {w}><w:fldChar w:fldCharType="begin"/></w:r>'))
+    first._p.append(parse_xml(f'<w:r {w}><w:instrText> TOC \\o "1-3" </w:instrText></w:r>'))
+    first._p.append(parse_xml(f'<w:r {w}><w:fldChar w:fldCharType="separate"/></w:r>'))
+    first.add_run("Services 1")
+    middle.add_run("Payment terms 2")
+    last.add_run("Term 3")
+    last._p.append(parse_xml(f'<w:r {w}><w:fldChar w:fldCharType="end"/></w:r>'))
+    after.add_run("Payment terms are thirty days.")
+    items = reading.items(document)
+    assert items[1] == {"n": 2, "text": "Payment terms 2", "has": ["field"]}
+    assert "field" in items[2]["has"] and "has" not in items[3]

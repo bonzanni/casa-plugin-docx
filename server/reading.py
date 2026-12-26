@@ -47,8 +47,13 @@ def items(document) -> list[dict]:
     p_names = _names(styles, WD_STYLE_TYPE.PARAGRAPH)
     table_names = _names(styles, WD_STYLE_TYPE.TABLE)
 
+    in_field = wml.starting_inside_a_field(paragraphs)
+
     def paragraph(p):
-        return _paragraph(p, p_names.get(p.style), numbers[p])
+        item = _paragraph(p, p_names.get(p.style), numbers[p])
+        if p in in_field and "field" not in item.get("has", ()) and "text" in item:
+            item["has"] = sorted([*item.get("has", ()), "field"], key=inline.HAS_ORDER.index)
+        return item
 
     result = []
     for n, block in enumerate(item_elements(document), 1):

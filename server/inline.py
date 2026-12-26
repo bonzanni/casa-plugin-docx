@@ -197,7 +197,7 @@ W_FLD_SIMPLE, W_INSTR, W_FLD_DATA = qn("w:fldSimple"), qn("w:instr"), qn("w:fldD
 W_HYPERLINK, W_COMMENT_REFERENCE, W_TYPE = qn("w:hyperlink"), qn("w:commentReference"), qn("w:type")
 XML_SPACE = qn("xml:space")
 
-_HAS = ("link", "field", "image", "comment", "change", "footnote", "page_break", "formatting", "other")
+HAS_ORDER = _HAS = ("link", "field", "image", "comment", "change", "footnote", "page_break", "formatting", "other")
 _INSERTED = {qn("w:ins"), qn("w:moveTo"), qn("w14:conflictIns")}
 _DELETED = {qn("w:del"), qn("w:moveFrom"), qn("w14:conflictDel")}
 _MOVE_RANGE = {qn("w:moveFromRangeStart"), qn("w:moveFromRangeEnd"), qn("w:moveToRangeStart"),

@@ -87,7 +87,7 @@ A document is a list of blocks. A field or type that does not exist is refused.
 
 It reads back as 14 items: "Services" is item 6 with number `1`, "Quarrow shall:" item 7 with `1.1`, the two tasks `(a)` and `(b)`, "Fee" item 10 with `2`.
 
-**On a base file:** `base_path` gives a file whose styles, lists, page, header and footer the new document takes; its text is not taken. To see which style and list names it has, open it with `open_docx` first. Without a base, `page` sets size, orientation and margins; with one, the base sets the page.
+**On a base file:** `base_path` gives a file whose styles, lists, page, header and footer the new document takes; its body text, comments and footnotes are not taken. To see which style and list names it has, open it with `open_docx` first. Without a base, `page` sets size, orientation and margins; with one, the base sets the page.
 
 ## Header and footer
 
@@ -137,7 +137,7 @@ One edit of each kind, as they could be made together on the example above:
 - `replace` with `text` keeps the style, list, level and number. With `block` everything is new, the list included.
 - `delete`: `n`, and `to` for a range.
 - `set`: `style`, `list`, `level`, `restart`, `align`, `keep_with_next`, `page_break_before`; the text stays. `"list": null` takes the paragraph out of its list.
-- `replace_text`: plain text, exact case, no marks. It must occur once, or give `n`, or `"all": true`. `"headers": true` also searches headers and footers. Best for a name or an amount: all formatting around it stays.
+- `replace_text`: plain text, exact case, no marks. It must occur exactly once in what is searched (the whole document, or item `n` when you give one), unless you say `"all": true`. `"headers": true` also searches headers and footers. Best for a name or an amount: all formatting around it stays.
 - `set_cell`: `row` and `col` count from 1, as the reading lists the cells. `text`, or `blocks` for several paragraphs.
 - `set_header`, `set_footer`: `pages` is `all` (default), `first`, `other` or `even`.
 

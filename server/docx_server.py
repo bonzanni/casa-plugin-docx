@@ -146,15 +146,25 @@ def new(store: Store, filename: str, blocks: list, *, base_path: str | None = No
         header=None, footer=None, page: dict | None = None) -> dict:
     with store.locked():
         base = _base_bytes(base_path) if base_path else None
-        document = build.new_document(base, page)
-        define = build.Lists(document, lists)
-        build.append(document, build.make(document, [{"text": ""}] if blocks == [] else blocks, define, []))
-        dropped = []
-        for which, value in (("header", header), ("footer", footer)):
-            if value is not None:
-                dropped += headers.set_from_argument(document, which, value)
-        data, reopened, items = _checked(document, base, "The document was not made: {}. Nothing was stored.")
-        result = reading.read(reopened, doc_id="", filename=docx_name(filename), version=0)
+        try:
+            document = build.new_document(base, page)
+            define = build.Lists(document, lists)
+            build.append(document, build.make(document, [{"text": ""}] if blocks == [] else blocks, define, []))
+            dropped = []
+            for which, value in (("header", header), ("footer", footer)):
+                if value is not None:
+                    dropped += headers.set_from_argument(document, which, value)
+            data, reopened, items = _checked(document, base, "The document was not made: {}. Nothing was stored.")
+            result = reading.read(reopened, doc_id="", filename=docx_name(filename), version=0)
+        except Refused:
+            raise
+        except Exception as exc:
+            if base is None:
+                raise
+            # intake let the base through, but its structure is one the builder or the reading cannot work on
+            raise Refused(f"This plugin cannot build on this base file: its structure could not be read "
+                          f"({type(exc).__name__}). Ask for it saved again by Word, or build without a base. "
+                          "Nothing was stored.") from None
         result["check"] = f"opens again; {len(items)} items"
         if dropped:
             result["dropped"] = dropped

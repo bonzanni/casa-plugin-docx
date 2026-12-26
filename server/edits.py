@@ -103,6 +103,7 @@ def apply(document, edits: list, *, lists: dict | None = None, track: dict | Non
         call.marker = tracked.Marker(document, track["author"])
     _check(call, edits)
     call.lists = build.Lists(document, lists)
+    open_fields = _open_fields(call.body)
     for step in _STEPS:
         for k, edit in enumerate(edits, 1):
             if edit["op"] in step:
@@ -110,7 +111,25 @@ def apply(document, edits: list, *, lists: dict | None = None, track: dict | Non
                     step[edit["op"]](call, edit)
     _delete(call, edits)
     _refuse_touching_tables(call)
+    if _open_fields(call.body) > open_fields:
+        raise Refused("the edits take away the end of a field that runs over several paragraphs, such as a "
+                      "table of contents, and leave its start; Word would then show the field's code as text. "
+                      "Delete or replace all the items of the field in one call, or leave them.")
     return _report(call)
+
+
+_GONE = {qn("w:del"), qn("w:moveFrom")}
+
+
+def _open_fields(body) -> int:
+    """Field starts less field ends, in the text as it reads once tracked changes are accepted. Word 16,
+    asked: an end without a start is ignored; a start without an end shows the field's code as text."""
+    count = 0
+    for mark in body.iter(W_FLD_CHAR):
+        if not any(above.tag in _GONE for above in mark.iterancestors()):
+            kind = mark.get(W_FLD_CHAR_TYPE)
+            count += (kind == "begin") - (kind == "end")
+    return count
 
 
 def _report(call: _Call) -> dict:

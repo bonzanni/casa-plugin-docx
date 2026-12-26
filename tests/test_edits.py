@@ -1499,3 +1499,21 @@ def test_calls_made_at_random_land_right_and_lose_no_anchor(seed):
     assert report.get("deleted", 0) == sum(len(range(e["n"], e.get("to", e["n"]) + 1)) for e in call
                                            if e["op"] == "delete")
     assert comments_of(document) == len([key for key in places if key[0] == "commentReference"])
+
+
+@pytest.mark.parametrize("track", [None, {"author": "Mira Okonjo"}])
+@pytest.mark.parametrize("edit", [{"op": "delete", "n": 4}, {"op": "replace", "n": 4, "text": "Term 5"}])
+def test_the_end_of_a_field_is_not_taken_away_while_its_start_stays(edit, track):
+    """Word 16, asked: it then shows the field's code (TOC \\o "1-3") as text."""
+    document, _ = contents()
+    with pytest.raises(Refused, match="end of a field"):
+        apply(document, [edit], track=track)
+
+
+def test_a_field_of_several_paragraphs_can_go_as_a_whole_or_lose_its_start():
+    document, _ = contents()
+    assert apply(document, [{"op": "delete", "n": 2, "to": 4}])["deleted"] == 3
+    document, _ = contents()
+    assert apply(document, [{"op": "delete", "n": 2}])["deleted"] == 1
+    document, _ = contents()
+    assert apply(document, [{"op": "delete", "n": 2, "to": 4}], track={"author": "Mira Okonjo"})["tracked"]

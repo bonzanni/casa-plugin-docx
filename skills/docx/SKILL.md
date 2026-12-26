@@ -173,4 +173,5 @@ It shows the items that changed with two either side, under their new `n`, and:
 
 - It does not show the text of comments and footnotes, and does not write them. It counts them, and keeps them where you do not rewrite.
 - It does not add images, charts, text boxes, tables of contents or merged cells, and does not change sections. Those in a file stay as they are.
+- A table of contents in a file is one field over several items (each reads with `field` in `has`). `replace_text` leaves its lines alone. To remove it, delete all its items in one call; taking away only its last line is refused. Word rebuilds its lines when the user updates it.
 - It does not open .doc, .docm, .dotx, .odt or PDF files, or files with a password. Ask for a .docx.

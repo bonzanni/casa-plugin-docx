@@ -45,6 +45,8 @@ The plugin is generic: it knows nothing of what a text means. It needs no setup:
 - Comments, tracked changes and footnotes are counted and kept, not shown or written (an edit can itself be made as a tracked change).
 - Images, charts, text boxes, tables of contents, merged cells and sections are not created or changed; those in a file stay where an edit does not rewrite.
 - Old .doc files, .docm, .dotx, .odt and files with a password are refused. A file is at most 25,000,000 bytes, and 20 MB for the chat.
+- As tracked changes: inserting and deleting paragraphs, a new text for a paragraph, and `replace_text`. Tables, styles and list levels, cells, headers and footers are changed in a call without `track`.
+- A document built on a base file leaves the base's body text, comments, notes, title and author names behind, and links and pictures only they used. What is part of its layout stays: headers and footers with their wording, note separators, custom XML parts, the company name in the file's properties.
 - References to a clause number in a sentence are plain text and do not follow the numbering.
 - Working documents are removed 7 days after they were made. Exported files stay in Casa's handoff folder for Casa's own 7 days; `erase_docx_documents` does not touch them, files in the chat, or Home Assistant backups.
 

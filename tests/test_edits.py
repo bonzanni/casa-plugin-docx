@@ -1126,6 +1126,215 @@ def test_a_match_does_not_cross_the_mark_of_a_comment():
     assert report["touched_marks"] == [{"n": 1, "what": ["comment"]}]
 
 
+# ---------------------------------------------------------------- a paragraph mark that is a tracked change
+
+def marked(text: str, kind: str = "ins", number: int = 40) -> str:
+    """A paragraph whose own mark is someone's tracked change, around plain text."""
+    return f'<w:p {W}><w:pPr><w:rPr><w:{kind} w:id="{number}" {BY}/></w:rPr></w:pPr>{run_xml(text)}</w:p>'
+
+
+def with_marked(kind: str = "ins"):
+    """Three items; the third is a paragraph someone inserted (or deleted) as a tracked change."""
+    document = plain(2)
+    p = parse_xml(marked("The court has jurisdiction.", kind))
+    build.append(document, [p])
+    assert inline.read(p)[1] == [] and wml.mark_change(p) == {"ins": "inserted", "del": "deleted"}[kind]
+    return document, p
+
+
+@pytest.mark.parametrize("kind", ["ins", "del"])
+def test_removing_a_paragraph_whose_mark_is_a_tracked_change_says_so(kind):
+    for edit in ({"op": "delete", "n": 3}, {"op": "replace", "n": 3, "block": {"text": "New"}}):
+        document, _ = with_marked(kind)
+        report = apply(document, [edit])
+        assert report["dropped"] == [{"n": 3, "what": ["change"]}]
+        assert report["touched_marks"] == [{"n": 3, "what": ["change"]}]
+
+
+def test_a_new_text_keeps_a_tracked_paragraph_mark_and_names_it_as_touched():
+    document, p = with_marked()
+    report = apply(document, [{"op": "replace", "n": 3, "text": "The court decides."}])
+    assert wml.mark_change(p) == "inserted" and shown(document)[2] == "The court decides."
+    assert report == {"elements": [p], "touched_marks": [{"n": 3, "what": ["change"]}]}
+
+
+def test_a_tracked_change_in_the_text_is_dropped_also_when_the_tracked_mark_stays():
+    document, p = with_marked()
+    p.append(parse_xml(f'<w:ins {W} w:id="41" {BY}>{run_xml(" Always.")}</w:ins>'))
+    report = apply(document, [{"op": "replace", "n": 3, "text": "The court decides."}])
+    assert wml.mark_change(p) == "inserted"
+    assert report["dropped"] == [{"n": 3, "what": ["change"]}]
+    assert report["touched_marks"] == [{"n": 3, "what": ["change"]}]
+
+
+def test_replace_text_in_a_paragraph_with_a_tracked_mark_names_it_as_touched():
+    document, p = with_marked()
+    report = apply(document, [{"op": "replace_text", "find": "court", "with": "judge"}])
+    assert report["touched_marks"] == [{"n": 3, "what": ["change"]}] and "dropped" not in report
+    assert wml.mark_change(p) == "inserted"
+
+
+def test_a_page_break_or_a_table_with_a_tracked_mark_is_not_removed_silently():
+    document = written([{"text": "one"}, {"type": "page_break"}, {"type": "table", "rows": [["a", "b"]]},
+                        {"text": "last"}])
+    for p in (element(document, 2), next(wml.table_cells(element(document, 3)))[1].find(qn("w:p"))):
+        p.insert(0, parse_xml(f'<w:pPr {W}><w:rPr><w:ins w:id="{50 + len(p)}" {BY}/></w:rPr></w:pPr>'))
+    document = reopened(document)
+    assert items(document)[1]["type"] == "page_break"
+    report = apply(document, [{"op": "delete", "n": 2, "to": 3}])
+    assert report["dropped"] == [{"n": 2, "what": ["change"]}, {"n": 3, "what": ["change"]}]
+    assert report["touched_marks"] == [{"n": 2, "what": ["change"]}, {"n": 3, "what": ["change"]}]
+
+
+def test_set_cell_names_the_tracked_marks_of_the_paragraphs_it_removes():
+    for new, dropped in (({"text": "x"}, True), ({"blocks": [{"text": "x"}]}, True)):
+        document = written([{"type": "table", "rows": [[["one", "two"], "other"]]}])
+        cell = next(wml.table_cells(element(document, 1)))[0]
+        cell.findall(qn("w:p"))[1].insert(0, parse_xml(f'<w:pPr {W}><w:rPr><w:ins w:id="60" {BY}/></w:rPr></w:pPr>'))
+        report = apply(document, [{"op": "set_cell", "n": 1, "row": 1, "col": 1, **new}])
+        assert report["dropped"] == [{"n": 1, "what": ["change"]}]
+        assert report["touched_marks"] == [{"n": 1, "what": ["change"]}]
+
+
+def test_set_cell_text_keeps_the_tracked_mark_of_the_paragraph_it_keeps():
+    document = written([{"type": "table", "rows": [["one", "other"]]}])
+    first = next(wml.table_cells(element(document, 1)))[0].find(qn("w:p"))
+    first.insert(0, parse_xml(f'<w:pPr {W}><w:rPr><w:ins w:id="60" {BY}/></w:rPr></w:pPr>'))
+    report = apply(document, [{"op": "set_cell", "n": 1, "row": 1, "col": 1, "text": "x"}])
+    assert wml.mark_change(first) == "inserted"
+    assert report == {"elements": [element(document, 1)], "touched_marks": [{"n": 1, "what": ["change"]}]}
+
+
+# ---------------------------------------------------------------- a field that spans paragraphs
+
+OPENS = ('<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+         '<w:r><w:instrText xml:space="preserve"> TOC \\o "1-3" </w:instrText></w:r>'
+         '<w:r><w:fldChar w:fldCharType="separate"/></w:r>')
+CLOSES = '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+
+
+def contents():
+    """Six items: a title, a table of contents of three lines (one field from the first to the last), and
+    two paragraphs of text."""
+    document = written([{"text": "Agreement"}])
+    lines = [para(document, OPENS + run_xml("Fees 2")), para(document, run_xml("Fees and costs 3")),
+             para(document, run_xml("Term 4") + CLOSES + run_xml(" Fees"))]
+    para(document, run_xml("Fees are due."))
+    para(document, run_xml("The Term is a year."))
+    assert [item.get("has") for item in items(document)] == [None, ["field"], ["field"], ["field"], None, None]
+    return document, lines
+
+
+def test_replace_text_leaves_the_lines_of_a_field_that_spans_paragraphs():
+    document, lines = contents()
+    before = [etree.tostring(p) for p in lines[:2]]
+    report = apply(document, [{"op": "replace_text", "find": "Fees", "with": "Rates", "all": True}])
+    assert report["replace_text"] == [{"find": "Fees", "count": 2, "skipped": 2}]
+    assert [etree.tostring(p) for p in lines[:2]] == before
+    assert [item["text"] for item in items(document)] == ["Agreement", "Fees 2", "Fees and costs 3",
+                                                          "Term 4 Rates", "Rates are due.", "The Term is a year."]
+
+
+def test_replace_text_by_n_skips_a_line_inside_a_field_too():
+    document, lines = contents()
+    before = etree.tostring(lines[1])
+    refused(document, [{"op": "replace_text", "n": 3, "find": "costs", "with": "rates"}],
+            r"'costs' was not found in item 3. It occurs 1 time inside a field")
+    refused(document, [{"op": "replace_text", "n": 3, "find": "s", "with": "z", "all": False}],
+            r"'s' was not found in item 3. It occurs 3 times inside a field")
+    report = apply(document, [{"op": "replace_text", "n": 3, "find": "costs", "with": "rates", "all": True}])
+    assert report["replace_text"] == [{"find": "costs", "count": 0, "skipped": 1}]
+    assert etree.tostring(lines[1]) == before
+
+
+def test_matches_know_a_paragraph_that_begins_inside_a_field():
+    p = paragraph(run_xml("Fees and costs 3"))
+    assert len(edits.find_matches(p, "costs")) == 1 and edits.skipped_matches(p, "costs") == 0
+    assert edits.find_matches(p, "costs", in_field=True) == []
+    assert edits.skipped_matches(p, "costs", in_field=True) == 1
+    ends = paragraph(run_xml("Term 4") + CLOSES + run_xml(" Term"))
+    assert len(edits.find_matches(ends, "Term", in_field=True)) == 1
+    assert edits.skipped_matches(ends, "Term", in_field=True) == 1
+
+
+def test_a_paragraph_put_inside_a_field_by_the_same_call_is_skipped_too():
+    document, _ = contents()
+    report = apply(document, [{"op": "insert", "after": 2, "blocks": [{"text": "Fees new 9"}]},
+                              {"op": "replace_text", "find": "Fees", "with": "Rates", "all": True}])
+    assert report["replace_text"] == [{"find": "Fees", "count": 2, "skipped": 3}]
+    assert items(document)[2]["text"] == "Fees new 9"
+
+
+def test_a_line_stays_skipped_when_the_call_rewrote_the_paragraph_that_opened_its_field():
+    document, lines = contents()
+    before = etree.tostring(lines[1])
+    report = apply(document, [{"op": "replace", "n": 2, "text": "Contents"},
+                              {"op": "replace_text", "find": "Fees", "with": "Rates", "all": True}])
+    assert report["dropped"] == [{"n": 2, "what": ["field"]}]
+    assert report["replace_text"] == [{"find": "Fees", "count": 2, "skipped": 1}]
+    assert etree.tostring(lines[1]) == before
+
+
+@pytest.mark.parametrize("edit", [{"op": "replace", "n": 3, "text": "Costs 3"}, {"op": "delete", "n": 3},
+                                  {"op": "replace", "n": 3, "block": {"text": "Costs 3"}}])
+def test_rewriting_or_removing_a_line_inside_a_field_says_a_field_was_dropped(edit):
+    document, _ = contents()
+    report = apply(document, [edit])
+    assert report["dropped"] == [{"n": 3, "what": ["field"]}]
+
+
+def test_set_cell_says_a_field_was_dropped_for_a_cell_inside_a_field_that_spans_paragraphs():
+    for new in ({"text": "x"}, {"blocks": [{"text": "x"}]}):
+        document = written([{"type": "table", "rows": [["one", "two", "three"]]}, {"text": "after"}])
+        cells = next(wml.table_cells(element(document, 1)))
+        cells[0].find(qn("w:p")).extend(parse_xml(f"<w:p {W}>{OPENS}</w:p>"))
+        cells[2].find(qn("w:p")).extend(parse_xml(f"<w:p {W}>{CLOSES}</w:p>"))
+        assert items(document)[0]["rows"][0][1] == [{"text": "two", "has": ["field"]}]
+        report = apply(document, [{"op": "set_cell", "n": 1, "row": 1, "col": 2, **new}])
+        assert report["dropped"] == [{"n": 1, "what": ["field"]}]
+
+
+def test_a_field_that_spans_the_paragraphs_of_a_footer_is_skipped_there():
+    document = written([{"text": "Fees are due."}])
+    headers.set_text(document, "footer", "Fees")
+    document = reopened(document)
+    footer = document.sections[0].footer._element
+    first = footer.find(qn("w:p"))
+    first.addprevious(parse_xml(f"<w:p {W}>{OPENS}{run_xml('Fees first')}</w:p>"))
+    first.addnext(parse_xml(f"<w:p {W}>{CLOSES}{run_xml('Fees last')}</w:p>"))
+    before = etree.tostring(first)
+    report = apply(document, [{"op": "replace_text", "find": "Fees", "with": "Rates", "all": True, "headers": True}])
+    assert report["replace_text"] == [{"find": "Fees", "count": 2, "skipped": 2}]
+    assert etree.tostring(first) == before
+    assert shown(document) == ["Rates are due."]
+    assert [inline.plain(inline.read(p)[0]) for p in footer.findall(qn("w:p"))][1:] == ["Fees", "Rates last"]
+
+
+# ---------------------------------------------------------------- a tracked change of a run's look
+
+def test_a_match_does_not_span_runs_when_one_carries_a_tracked_change_of_its_look():
+    document = written([{"text": "plain"}])
+    change = f'<w:b/><w:rPrChange w:id="7" {BY}><w:rPr/></w:rPrChange>'
+    p = para(document, run_xml("Payment ") + run_xml("terms", change) + run_xml(" apply ") + run_xml("now"))
+    before = etree.tostring(p)
+    for find in ("Payment terms", "terms apply", "t terms a", "s apply now"):
+        assert edits.find_matches(p, find) == [] and edits.skipped_matches(p, find) == 1, find
+    refused(document, [{"op": "replace_text", "find": "Payment terms", "with": "Fees"}],
+            r"'Payment terms' was not found in the document. It occurs 1 time inside a field, link or tracked change")
+    report = apply(document, [{"op": "replace_text", "find": "Payment terms", "with": "Fees", "all": True}])
+    assert report["replace_text"] == [{"find": "Payment terms", "count": 0, "skipped": 1}]
+    assert etree.tostring(p) == before
+    # wholly inside the one run it is a match, and so is one across runs that carry no such change
+    report = apply(document, [{"op": "replace_text", "find": "erm", "with": "ERM"},
+                              {"op": "replace_text", "find": "apply now", "with": "hold"}])
+    assert report["replace_text"] == [{"find": "erm", "count": 1, "skipped": 0},
+                                      {"find": "apply now", "count": 1, "skipped": 0}]
+    runs = p.findall(qn("w:r"))
+    assert texts(runs) == ["Payment ", "t", "ERM", "s", " ", "hold"]
+    assert [len(r.findall(f'{qn("w:rPr")}/{qn("w:rPrChange")}')) for r in runs] == [0, 1, 1, 1, 0, 0]
+    assert report["touched_marks"] == [{"n": 2, "what": ["change"]}]
+
+
 # ---------------------------------------------------------------- many calls made at random
 
 ANCHORS = tuple(qn(f"w:{name}") for name in ("commentRangeStart", "commentRangeEnd", "commentReference",

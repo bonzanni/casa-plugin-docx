@@ -64,6 +64,7 @@ class _Call:
     body: object
     items: list                 # the items of the version read; item n is items[n - 1]
     numbers: dict               # item -> n
+    in_field: set = field(init=False)   # the paragraphs of the version read that begin inside a field
     lists: object = None        # build.Lists, made once the check has passed
     after: dict = field(default_factory=dict)       # n -> the last block this call put after item n
     changed: list = field(default_factory=list)     # items written or changed
@@ -73,6 +74,9 @@ class _Call:
     replaced: list = field(default_factory=list)
     moved: int = 0
     deleted: int = 0
+
+    def __post_init__(self):
+        self.in_field = _in_field(self.body)
 
 
 def apply(document, edits: list, *, lists: dict | None = None, track: dict | None = None) -> dict:
@@ -122,16 +126,17 @@ def _report(call: _Call) -> dict:
 
 def _note(noted: dict, key, kinds) -> None:
     """Add ``kinds`` to what is noted for an item or a part, each once, in the order found."""
-    new = [kind for kind in kinds if kind not in noted.get(key, ())]
+    new = [kind for kind in dict.fromkeys(kinds) if kind not in noted.get(key, ())]
     if new:
         noted.setdefault(key, []).extend(new)
 
 
-def _lost(call: _Call, n: int, old: list, new) -> None:
-    """Report what item n held (``old``) and holds no more (``new``). A comment is never lost: its anchors
-    are kept; it is named as touched."""
+def _lost(call: _Call, n: int, old: list, new=(), kept=()) -> None:
+    """Report what was taken out of item n: ``old`` is what that held, ``new`` what stands there now, and
+    ``kept`` what the item holds in what was left as it was (the mark of a paragraph that got a new text).
+    A comment is never lost: its anchors are kept; it is named as touched."""
     _note(call.dropped, n, [kind for kind in old if kind not in new and kind != "comment"])
-    _note(call.touched, n, [kind for kind in old if kind in _MARKS])
+    _note(call.touched, n, [kind for kind in (*old, *kept) if kind in _MARKS])
 
 
 # ---------------------------------------------------------------- step 1: the check
@@ -347,7 +352,7 @@ def _paragraphs(item) -> list:
 
 
 def _has(paragraphs) -> list[str]:
-    """The kinds of thing the paragraphs hold beyond their text (``inline.read``), each once."""
+    """The kinds of thing the content of new paragraphs holds beyond its text (``inline.read``), each once."""
     kinds = {}
     for p in paragraphs:
         kinds.update(dict.fromkeys(inline.read(p)[1]))
@@ -358,9 +363,34 @@ def _is_page_break(item) -> bool:
     return item.tag == wml.W_P and inline.read(item) == ([], ["page_break"])
 
 
-def _held(item) -> list[str]:
-    """What the reading says an item holds; a page break item is its page break and holds nothing more."""
-    return [] if _is_page_break(item) else _has(_paragraphs(item))
+def _in_field(container) -> set:
+    """The paragraphs of a body, a header or a footer that begin inside a field another paragraph opened."""
+    return wml.starting_inside_a_field(list(wml.paragraphs(container)))
+
+
+def _mark(p) -> list[str]:
+    """What a paragraph holds in its own mark: someone's tracked insertion or deletion of the paragraph."""
+    return ["change"] if wml.mark_change(p) else []
+
+
+def _content(call: _Call, p) -> list[str]:
+    """What the content of a paragraph of the version read holds beyond its text. A page break is its page
+    break and holds nothing more; the line of a field that spans paragraphs (a table of contents) holds a
+    field, though it has neither of the field's ends."""
+    kinds = set() if _is_page_break(p) else set(inline.read(p)[1])
+    if p in call.in_field:
+        kinds.add("field")
+    return sorted(kinds, key=inline.HAS_ORDER.index)
+
+
+def _held(call: _Call, paragraphs, keeps=None) -> list[str]:
+    """What is lost with the paragraphs, each kind once: what their content holds and what their marks
+    hold, the mark of ``keeps`` aside, a paragraph that stays and only gets a new text."""
+    kinds = {}
+    for p in paragraphs:
+        mark = [] if p is keeps else _mark(p)
+        kinds.update(dict.fromkeys(sorted({*_content(call, p), *mark}, key=inline.HAS_ORDER.index)))
+    return list(kinds)
 
 
 def _cell(table, row, col):
@@ -484,12 +514,12 @@ def _replace(call: _Call, edit: dict) -> None:
     n = edit["n"]
     item = call.items[n - 1]
     if "text" in edit:
-        old = inline.read(item)[1]
+        old = _content(call, item)
         _rewrite(call, item, inline.parse(edit["text"]))
-        _lost(call, n, old, inline.read(item)[1])
+        _lost(call, n, old, inline.read(item)[1], _mark(item))
         call.changed.append(item)
         return
-    old = _held(item)
+    old = _held(call, _paragraphs(item))
     (new,) = _new_items(call, [edit["block"]], item.addprevious)
     _put_anchors(call, _take_anchors([item]), _paragraphs(new)[0])
     item.getparent().remove(item)
@@ -549,11 +579,13 @@ def _number(call: _Call, p, edit: dict) -> None:
 def _set_cell(call: _Call, edit: dict) -> None:
     n = edit["n"]
     cell = _cell(call.items[n - 1], edit["row"], edit["col"])
-    old = _has(wml.paragraphs(cell))
     content = [child for child in cell if child.tag != W_TC_PR]
+    keeps = None        # with a text, the cell's first paragraph stays and is rewritten
     if "text" in edit:
-        first = next((block for block in wml.block_children(cell) if block.tag == wml.W_P), None)
-        new = [OxmlElement("w:p") if first is None else first]
+        keeps = next((block for block in wml.block_children(cell) if block.tag == wml.W_P), None)
+    old = _held(call, wml.paragraphs(cell), keeps)
+    if "text" in edit:
+        new = [OxmlElement("w:p") if keeps is None else keeps]
         _rewrite(call, new[0], inline.parse(edit["text"]), content)
     else:
         new = _build_at(call, edit["blocks"], content[0].addprevious if content else cell.append)
@@ -562,7 +594,7 @@ def _set_cell(call: _Call, edit: dict) -> None:
         if child.getparent() is cell:
             cell.remove(child)
     cell.extend(new)
-    _lost(call, n, old, _has(wml.paragraphs(cell)))
+    _lost(call, n, old, _has(wml.paragraphs(cell)), [] if keeps is None else _mark(keeps))
     call.changed.append(call.items[n - 1])
 
 
@@ -574,13 +606,13 @@ def _set_header(call: _Call, edit: dict) -> None:
 
 def _replace_text(call: _Call, edit: dict) -> None:
     find, pieces = edit["find"], _literal(edit["with"])
-    found = [(p, item, *_search(p, find)) for p, item in _searched(call, edit)]
+    found = [(p, item, *_search(p, find, in_field)) for p, item, in_field in _searched(call, edit)]
     count, skipped = (sum(len(matches) for _, _, matches, _ in found), sum(skips for *_, skips in found))
     if count != 1 and not edit.get("all", False):
         _refuse_matches(edit, count, skipped)
     for p, item, matches, _ in found:
         if matches:
-            marks = [kind for kind in inline.read(p)[1] if kind in _MARKS]
+            marks = [kind for kind in (*inline.read(p)[1], *_mark(p)) if kind in _MARKS]
             for match in matches:
                 _write(isolate(match), pieces)
             if item is not None:
@@ -614,16 +646,20 @@ def _literal(text) -> list:
 
 
 def _searched(call: _Call, edit: dict) -> list:
-    """The paragraphs a replace_text looks in, each with the item it belongs to (None in a header or
-    footer), as the document is now."""
+    """The paragraphs a replace_text looks in, as the document is now, each with the item it belongs to
+    (None in a header or footer) and whether it begins inside a field another paragraph opened: now, or in
+    the version read, when the call has since rewritten the paragraph that opened it."""
+    inside = call.in_field | _in_field(call.body)
     if "n" in edit:
         item = call.items[edit["n"] - 1]
-        return [(p, item) for p in _paragraphs(item)]
-    places = [(p, item) for item in reading.item_elements(call.document) for p in _paragraphs(item)]
+        return [(p, item, p in inside) for p in _paragraphs(item)]
+    places = [(p, item, p in inside) for item in reading.item_elements(call.document) for p in _paragraphs(item)]
     if edit.get("headers"):
         parts = dict.fromkeys(rel.target_part for rel in call.document.part.rels.values()
                               if not rel.is_external and rel.reltype in (RT.HEADER, RT.FOOTER))
-        places += [(p, None) for part in parts for p in wml.paragraphs(part.element)]
+        for part in parts:
+            inside = _in_field(part.element)
+            places += [(p, None, p in inside) for p in wml.paragraphs(part.element)]
     return places
 
 
@@ -659,7 +695,7 @@ def _delete(call: _Call, edits: list) -> None:
         first.addprevious(OxmlElement("w:p"))       # a body needs a paragraph, and the anchors a carrier
     carriers = _carriers(reading.item_elements(call.document), gone)
     for item in sorted(gone, key=gone.get):
-        _lost(call, gone[item], _held(item), ())
+        _lost(call, gone[item], _held(call, _paragraphs(item)))
         _put_anchors(call, _take_anchors([item]), carriers[item])
         item.getparent().remove(item)
     call.deleted = len(gone)
@@ -737,20 +773,25 @@ _NOT_CONTENT = {W_RPR, qn("w:lastRenderedPageBreak")}
 _AS_SPACE = str.maketrans("\r\n", "  ")
 
 
-def find_matches(p, find: str) -> list:
+def find_matches(p, find: str, *, in_field: bool = False) -> list:
     """The places in paragraph ``p``, in the "all changes accepted" view, where the literal text ``find``
     occurs, left to right and not overlapping, as matches for ``isolate``. A tab is ``\\t``, a line break
     ``\\n``. A match lies in plain runs that are direct children of the paragraph, or of one ``w:ins`` in
     it: runs that hold nothing but text, tabs, line breaks and no-break hyphens. An occurrence that
     includes or crosses anything else (a field, a link, the edge of a tracked change, a content control,
-    a run that holds a picture, a note or a comment reference) is not a match; ``skipped_matches`` counts
-    those. The paragraph is not changed."""
-    return _search(p, find)[0]
+    a run that holds a picture, a note or a comment reference) is not a match, and neither is one that
+    lies in more than one run when one of them carries a tracked change of its look (``w:rPrChange``):
+    inside that one run it is a match. ``skipped_matches`` counts those. The paragraph is not changed.
+
+    ``in_field`` says that the paragraph begins inside a field another paragraph opened (see
+    ``wml.starting_inside_a_field``), which the paragraph alone cannot tell: its text is then that field's
+    and nothing in it is a match, up to where the field ends."""
+    return _search(p, find, in_field)[0]
 
 
-def skipped_matches(p, find: str) -> int:
+def skipped_matches(p, find: str, *, in_field: bool = False) -> int:
     """How many times ``find`` occurs in ``p`` where it is not a match (see ``find_matches``)."""
-    return _search(p, find)[1]
+    return _search(p, find, in_field)[1]
 
 
 def isolate(match) -> list:
@@ -768,15 +809,14 @@ def isolate(match) -> list:
     return runs
 
 
-def _search(p, find: str) -> tuple[list, int]:
-    atoms = _atoms(p)
+def _search(p, find: str, in_field: bool = False) -> tuple[list, int]:
+    atoms = _atoms(p, in_field)
     text = "".join(atom.text for atom in atoms)
     matches, skipped, counted_to = [], 0, 0
     at = text.find(find) if find else -1
     while at >= 0:
         end = at + len(find)
-        zones = {atom.zone for atom in atoms[at:end]}
-        if len(zones) == 1 and None not in zones:
+        if _replaceable(atoms[at:end]):
             matches.append(_Match(atoms, at, end))
             at = text.find(find, end)
             continue
@@ -786,8 +826,18 @@ def _search(p, find: str) -> tuple[list, int]:
     return matches, skipped
 
 
-def _atoms(p) -> list:
-    text = _Text(fields=[True] * _fields_begun_before(p))
+def _replaceable(atoms: list) -> bool:
+    """Whether the atoms can be replaced together: they are of one zone, and of one run, or of runs none
+    of which carries a tracked change of its look, which would go with the run."""
+    zones = {atom.zone for atom in atoms}
+    if len(zones) != 1 or None in zones:
+        return False
+    runs = dict.fromkeys(atom.run for atom in atoms)
+    return len(runs) == 1 or all(run.find(f"{W_RPR}/{W_RPR_CHANGE}") is None for run in runs)
+
+
+def _atoms(p, in_field: bool) -> list:
+    text = _Text(fields=[True] * max(_fields_begun_before(p), int(in_field)))
     _read(p, text, plain=True, top=True)
     return text.atoms
 

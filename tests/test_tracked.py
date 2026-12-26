@@ -621,3 +621,15 @@ def test_a_run_is_cut_at_its_references_and_nothing_changes_place(run, operation
     undone(p)
     assert order(p) == before
     assert all(r.find(qn("w:rPr") + "/" + qn("w:b")) is not None for r in p.iter(qn("w:r")))
+
+
+def test_each_piece_of_a_run_cut_at_a_reference_keeps_the_formatting_revision_under_its_own_id():
+    document = clauses()
+    change = f'<w:rPrChange w:id="40" {BY}><w:rPr/></w:rPrChange>'
+    p = paragraph_of(document, f'<w:r><w:rPr><w:b/>{change}</w:rPr><w:t>a</w:t><w:commentReference w:id="7"/>'
+                               '<w:t>b</w:t></w:r>')
+    edits.apply(document, [dict(op="delete", n=1)], track=TRACK)
+    ids = [el.get(ID) for el in p.iter(qn("w:rPrChange"))]
+    assert len(ids) == 3 and len(set(ids)) == 3 and "40" in ids
+    every = [el.get(ID) for el in document.element.body.iter(INS, DEL, qn("w:rPrChange"))]
+    assert len(set(every)) == len(every)

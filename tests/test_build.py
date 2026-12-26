@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import zipfile
 import os
 import subprocess
 
@@ -712,3 +713,22 @@ def test_a_page_refused(page, words):
 def test_a_page_with_a_base_is_refused():
     with pytest.raises(Refused, match="the base file sets the page"):
         build.new_document(a_base(), {"size": "A4"})
+
+
+def test_a_document_built_on_a_base_does_not_carry_the_base_title_or_the_names_in_it():
+    source = docx.Document()
+    source.add_paragraph("Old text")
+    source.core_properties.title = "Agreement with Halvering Marsh"
+    source.core_properties.author = "Odalys Brandt"
+    source.core_properties.last_modified_by = "Odalys Brandt"
+    source.core_properties.keywords = "halvering"
+    buffer = io.BytesIO()
+    source.save(buffer)
+    document = build.new_document(buffer.getvalue())
+    build.append(document, build.make(document, [{"text": "New text"}], build.Lists(document, None), []))
+    out = io.BytesIO()
+    document.save(out)
+    with zipfile.ZipFile(io.BytesIO(out.getvalue())) as z:
+        everything = b"".join(z.read(name) for name in z.namelist())
+    assert b"Halvering" not in everything and b"Odalys" not in everything and b"halvering" not in everything
+    assert docx.Document(io.BytesIO(out.getvalue())).core_properties.revision == 1

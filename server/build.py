@@ -19,6 +19,7 @@ import io
 import math
 import re
 from contextlib import contextmanager
+from datetime import datetime, timezone
 
 import docx
 from docx.enum.section import WD_ORIENT
@@ -51,6 +52,7 @@ _ANNOTATIONS = (
     "http://schemas.microsoft.com/office/2011/relationships/commentsExtended",
     "http://schemas.microsoft.com/office/2016/09/relationships/commentsIds",
     "http://schemas.microsoft.com/office/2018/08/relationships/commentsExtensible",
+    "http://schemas.microsoft.com/office/2011/relationships/people",       # the names of who commented
 )
 _SEPARATORS = ("separator", "continuationSeparator", "continuationNotice")
 _PAGE_SIZES = {"A4": (11906, 16838), "Letter": (12240, 15840)}     # twips, portrait
@@ -131,7 +133,19 @@ def new_document(base: bytes | None = None, page: dict | None = None):
             if child is not last:
                 body.remove(child)
     _drop_annotations(document.part)
+    _forget_properties(document)
     return document
+
+
+def _forget_properties(document) -> None:
+    """The base's title, subject, keywords, description, category and the names of who wrote it describe the
+    earlier document, not the new one."""
+    properties = document.core_properties
+    for name in ("title", "subject", "keywords", "comments", "category", "author", "last_modified_by"):
+        if getattr(properties, name):
+            setattr(properties, name, "")
+    properties.revision = 1
+    properties.created = properties.modified = datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def _drop_annotations(main) -> None:

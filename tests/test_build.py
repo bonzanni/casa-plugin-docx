@@ -852,5 +852,16 @@ def test_a_bookmark_or_style_called_like_a_relationship_does_not_keep_an_unused_
     gone = a_link(document.part, "gone")
     p._p.append(parse_xml(f'<w:bookmarkStart {nsdecls("w")} w:id="5" w:name="{gone}"/>'))
     p._p.append(parse_xml(f'<w:bookmarkEnd {nsdecls("w")} w:id="5"/>'))
+    p._p.set("{urn:unrelated}relid", gone)
     assert build.drop_unused_links(document) == 1
     assert not any(b"example/gone" in part for part in parts_of(saved(document)).values())
+
+
+def test_a_picture_named_by_vml_relid_is_in_use():
+    document = build.new_document()
+    p = document.add_paragraph()
+    used = a_picture(document.part)
+    p._p.append(parse_xml(
+        f'<w:r {nsdecls("w")} xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">'
+        f'<w:pict><v:shape><v:imagedata o:relid="{used}"/></v:shape></w:pict></w:r>'))
+    assert build.drop_unused_links(document) == 0

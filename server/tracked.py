@@ -157,19 +157,23 @@ def _delete_runs(runs, marker):
 
 
 def _separate_reference(run, marker):
-    """Leave a reference outside the deletion even when it shares a run with text."""
-    reference = OxmlElement("w:r")
-    props = run.find(W_RPR)
-    if props is not None:
-        reference.append(deepcopy(props))
-        for change in reference.iter(W_RPR_CHANGE):
-            change.set(_ID, marker.next_id())
-    first = next(child for child in run if child.tag != W_RPR)
-    reference.extend(run.findall(W_COMMENT_REFERENCE))
-    if first.getparent() is reference:       # the reference stood before the run's text: it stays before it
-        run.addprevious(reference)
-    else:
-        run.addnext(reference)
+    """Leave the references outside the deletion even when they share a run with text: those that stood
+    before the run's text go to a run before it, the others to a run after it."""
+    content = [child for child in run if child.tag != W_RPR]
+    lead = 0
+    while content[lead].tag == W_COMMENT_REFERENCE:
+        lead += 1
+    later = [child for child in content[lead:] if child.tag == W_COMMENT_REFERENCE]
+    for references, put in ((content[:lead], run.addprevious), (later, run.addnext)):
+        if references:
+            holder = OxmlElement("w:r")
+            props = run.find(W_RPR)
+            if props is not None:
+                holder.append(deepcopy(props))
+                for change in holder.iter(W_RPR_CHANGE):
+                    change.set(_ID, marker.next_id())
+            holder.extend(references)
+            put(holder)
 
 
 def mark_deleted(p, marker, *, mark: bool = True) -> None:

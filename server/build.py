@@ -151,6 +151,7 @@ def drop_unused_links(document) -> int:
 
 
 _RELATIONSHIPS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+_VML_RELID = "{urn:schemas-microsoft-com:office:office}relid"
 
 
 def _drop_unused(part, root) -> int:
@@ -161,7 +162,7 @@ def _drop_unused(part, root) -> int:
     if links:
         links.difference_update(
             value for el in root.iter("*") for name, value in el.attrib.items()
-            if name.startswith(_RELATIONSHIPS) or name.endswith("}relid"))
+            if name.startswith(_RELATIONSHIPS) or name == _VML_RELID)
     for rel_id in links:
         del part.rels[rel_id]
     return len(links)

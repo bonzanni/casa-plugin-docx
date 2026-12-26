@@ -571,3 +571,11 @@ def test_a_reference_that_stood_before_the_text_of_its_run_stays_before_it():
     edits.apply(document, [dict(op="replace", n=1, text="New")], track=TRACK)
     undone(p)
     assert layout(p) == ["<commentRangeStart>", "ABC", "<commentRangeEnd>", "<commentReference>", "tail"]
+
+
+def test_references_at_both_ends_of_one_run_stay_on_their_sides():
+    document = clauses()
+    p = paragraph_of(document, '<w:r><w:commentReference w:id="7"/><w:t>middle</w:t><w:commentReference w:id="8"/></w:r>')
+    edits.apply(document, [dict(op="replace", n=1, text="New")], track=TRACK)
+    undone(p)
+    assert layout(p) == ["<commentReference>", "middle", "<commentReference>"]

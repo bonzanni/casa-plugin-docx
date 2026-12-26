@@ -168,6 +168,7 @@ It shows the items that changed with two either side, under their new `n`, and:
 - A paragraph that holds a content control, an equation or a one-piece field is refused for a tracked delete or rewrite; the refusal says so. `replace_text` on the words around it still works.
 - Changes other people made stay as they are, pending, next to yours.
 - A comment or bookmark on a paragraph you delete this way stays where it is, and the result names the item in `touched_marks`. Tell the user: once the deletion is accepted the comment marks an empty spot.
+- A paragraph you rewrite this way (`replace` with `text`) keeps its comments where they stand. A comment on the old text is on the new text once the change is accepted; if the paragraph had several comments on separate parts, only the last is, and the others mark the spot where their text was. For a few words inside a commented paragraph, `replace_text` is the better tool: it leaves every comment exactly on its words.
 - In one tracked call, a `replace_text` does not find text that an earlier edit of the same call changed: it counts it under `skipped`. Put both changes in one `replace_text`, or make the second in a call of its own.
 - The reading shows the document as if everything were accepted. A paragraph deleted this way stays listed with `"change": "deleted"`.
 

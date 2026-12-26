@@ -42,6 +42,7 @@ LOCK_NAME = "documents.lock"
 
 _ID_RE = re.compile(r"^[0-9a-f]{16}$")
 _STAGING = ".staging-"
+_BROKEN = (OSError, ValueError, KeyError, IndexError, TypeError, OverflowError)   # what a damaged meta.json raises
 
 _table_guard = threading.Lock()
 _thread_locks: dict[str, threading.RLock] = {}   # lock path -> the lock between this process's threads
@@ -101,6 +102,27 @@ def docx_name(name: str | None) -> str:
     if name.lower().endswith(".docx"):
         return name
     return casa_handoff.clean_filename(name.rstrip(". ") + ".docx", "document.docx")
+
+
+def _utc(seconds: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
+def _record(folder: str) -> dict:
+    """The record of the document in ``folder``, read as it is and checked for the whole shape this
+    plugin writes: a name, a creation time, and a history that starts at version 0, only goes up
+    and ends at or below the highest number ever given. Anything else raises one of
+    :data:`_BROKEN`: the purge and the listing then leave the document alone, so that a damaged
+    record is never read as an old date or an empty history. The values are believed: a record of
+    the right shape with a wrong date cannot be told from a true one."""
+    with open(os.path.join(folder, "meta.json"), encoding="utf-8") as fh:
+        meta = json.load(fh)
+    created, highest, numbers = meta["created"], meta["highest"], [v["n"] for v in meta["versions"]]
+    if (type(created) not in (int, float) or not isinstance(meta["filename"], str)
+            or any(type(n) is not int for n in [highest, *numbers])
+            or numbers[:1] != [0] or numbers != sorted(set(numbers)) or highest < numbers[-1]):
+        raise ValueError("not a record of this plugin")
+    return meta
 
 
 def _write_atomic(path: str, data: bytes) -> None:
@@ -275,14 +297,45 @@ class Store:
                     if now - entry.stat(follow_symlinks=False).st_mtime > RETENTION_S:
                         shutil.rmtree(entry.path, ignore_errors=True)
                     continue
-                with open(os.path.join(entry.path, "meta.json"), encoding="utf-8") as fh:
-                    created = json.load(fh)["created"]
-            except (OSError, ValueError, KeyError):
+                expired = now - _record(entry.path)["created"] > RETENTION_S
+            except _BROKEN:
                 continue
-            if now - created > RETENTION_S:
+            if expired:
                 shutil.rmtree(entry.path, ignore_errors=True)
                 removed += 1
         return removed
+
+    @_under_lock
+    def list_documents(self, now: float | None = None) -> tuple[list[dict], int]:
+        """What is stored once the expired documents are gone, newest first, and how many other
+        entries the folder holds that cannot be read as a document; the erase removes those too.
+        Staging directories count among them: a call that makes one holds the lock until it is
+        gone, so one seen here was left by a crash.
+
+        An entry has no id. Every agent that has the plugin shares this store, and an id is all
+        one needs to read or change a document: the listing says what exists, it gives no access.
+
+        It reads each record as it is and repairs nothing: the reconciling read the other methods
+        use would delete the files of a document whose record is damaged, and a listing must not.
+        A document with a recorded version whose file is gone (an erase that was interrupted) is
+        counted with the unreadable, not shown as if it could still be read."""
+        self.purge_old(now)
+        found, unreadable = [], 0
+        for name in os.listdir(self._docs):
+            folder = os.path.join(self._docs, name)
+            try:
+                if not _ID_RE.match(name):
+                    raise ValueError(name)
+                meta = _record(folder)
+                created, versions = meta["created"], meta["versions"]
+                if not all(os.path.isfile(os.path.join(folder, f"v{v['n']}.docx")) for v in versions):
+                    raise ValueError("a version file is gone")
+                found.append((-created, meta["filename"], {
+                    "filename": meta["filename"], "created": _utc(created), "expires": _utc(created + RETENTION_S),
+                    "version": versions[-1]["n"], "versions": len(versions)}))
+            except _BROKEN:
+                unreadable += 1
+        return [entry for *_, entry in sorted(found, key=lambda f: f[:2])], unreadable
 
     @_under_lock
     def erase_documents(self) -> tuple[int, list[str]]:

@@ -1,5 +1,6 @@
 import fcntl
 import os
+import re
 import stat
 import threading
 import time
@@ -112,6 +113,133 @@ def test_erase_documents_removes_everything_and_reports_what_is_left(store, tmp_
     assert removed == 1 and left == [keep.id] and sorted(os.listdir(docs)) == [keep.id]
     monkeypatch.setattr(shutil, "rmtree", real)
     assert store.erase_documents() == (1, []) and os.listdir(docs) == []
+
+
+def _at(monkeypatch, seconds):
+    monkeypatch.setattr(time, "time", lambda: seconds)
+
+def test_the_listing_of_an_empty_store_is_empty(store):
+    assert store.list_documents() == ([], 0)
+
+def test_the_listing_shows_the_newest_first_with_its_versions(store, monkeypatch):
+    _at(monkeypatch, 1_000_000_000.9)
+    edited = store.create("edited", b"0"); store.add_version(edited.id, b"1")
+    _at(monkeypatch, 1_000_000_060)
+    undone = store.create("undone", b"0"); store.add_version(undone.id, b"1"); store.undo(undone.id)
+    later = store.create("later", b"0"); store.add_version(later.id, b"1"); store.undo(later.id)
+    store.add_version(later.id, b"2")
+    listed, unreadable = store.list_documents()
+    assert unreadable == 0 and listed == [            # equal times: by name
+        {"filename": "later.docx", "created": "2001-09-09T01:47:40Z", "expires": "2001-09-16T01:47:40Z",
+         "version": 2, "versions": 2},
+        {"filename": "undone.docx", "created": "2001-09-09T01:47:40Z", "expires": "2001-09-16T01:47:40Z",
+         "version": 0, "versions": 1},
+        {"filename": "edited.docx", "created": "2001-09-09T01:46:40Z", "expires": "2001-09-16T01:46:40Z",
+         "version": 1, "versions": 2}]
+
+def test_the_listing_orders_equal_times_by_name(store, monkeypatch):
+    _at(monkeypatch, 1_000_000_000)
+    for name in "hgfedcba": store.create(name, b"x")
+    assert [d["filename"][0] for d in store.list_documents()[0]] == list("abcdefgh")
+
+def test_the_listing_holds_the_lock_while_it_reads(store, monkeypatch):
+    store.create("a", b"x")
+    real, held = os.listdir, []
+    def listdir(path):
+        held.append(store._lock_path in documents._held)
+        return real(path)
+    monkeypatch.setattr(documents.os, "listdir", listdir)
+    assert len(store.list_documents()[0]) == 1 and held == [True]
+
+def test_the_listing_removes_what_expired(store, monkeypatch):
+    _at(monkeypatch, 1_000_000_000)
+    store.create("old", b"x")
+    _at(monkeypatch, 1_000_000_060)
+    new = store.create("new", b"x")
+    listed, _ = store.list_documents(now=1_000_000_030 + RETENTION_S)
+    assert [d["filename"] for d in listed] == ["new.docx"] and os.listdir(store.root + "/documents") == [new.id]
+
+def test_the_listing_gives_no_id(store):
+    # the store is shared by every agent that has the plugin, and an id is access to the document
+    made = [store.create(name, b"x") for name in ("a", "b")]
+    listed, _ = store.list_documents()
+    assert len(listed) == 2
+    for entry in listed:
+        assert set(entry) == {"filename", "created", "expires", "version", "versions"}
+    assert not re.search("[0-9a-f]{16}", repr(listed)) and not any(doc.id in repr(listed) for doc in made)
+
+def test_the_listing_reads_the_record_and_repairs_nothing(store):
+    doc = store.create("a", b"0")
+    folder = os.path.join(store.root, "documents", doc.id)
+    with open(os.path.join(folder, "v1.docx"), "wb") as fh: fh.write(b"never recorded")
+    (entry,), unreadable = store.list_documents()
+    assert (entry["version"], entry["versions"], unreadable) == (0, 1, 0)
+    assert sorted(os.listdir(folder)) == ["meta.json", "v0.docx", "v1.docx"]   # the next use of the document tidies
+
+def test_the_listing_is_what_the_erase_removes(store):
+    for name in "abc": store.create(name, b"x")
+    listed, unreadable = store.list_documents()
+    assert unreadable == 0 and store.erase_documents() == (len(listed), []) and len(listed) == 3
+    assert store.list_documents() == ([], 0)
+
+@pytest.mark.parametrize("meta", [None, b"{", b"[]", b"{}", b'{"created": null}',
+                                  b'{"filename": "a.docx", "created": 9e9, "highest": 0, "versions": []}',
+                                  b'{"filename": 5, "created": 9e9, "highest": 0, "versions": [{"n": 0}]}',
+                                  b'{"filename": "a.docx", "created": false, "highest": 0, "versions": [{"n": 0}]}',
+                                  b'{"filename": "a.docx", "created": true, "highest": 0, "versions": [{"n": 0}]}',
+                                  b'{"filename": "a.docx", "created": "1", "highest": 0, "versions": [{"n": 0}]}',
+                                  b'{"filename": "a.docx", "created": 9e9, "highest": 0, "versions": {"n": 0}}',
+                                  b'{"filename": "a.docx", "created": 9e9, "highest": 0, "versions": [{"n": "0"}]}',
+                                  b'{"filename": "a.docx", "created": 9e9, "highest": 0, "versions": [{"n": true}]}',
+                                  b'{"filename": "a.docx", "created": 1e300, "highest": 0, "versions": [{"n": 0}]}'])
+def test_a_document_whose_record_is_broken_is_counted_and_left_as_it_is(store, meta):
+    store.create("good", b"x"); bad = store.create("bad", b"x")
+    path = os.path.join(store.root, "documents", bad.id, "meta.json")
+    os.remove(path)
+    if meta is not None:
+        with open(path, "wb") as fh: fh.write(meta)
+    listed, unreadable = store.list_documents()
+    assert [d["filename"] for d in listed] == ["good.docx"] and unreadable == 1
+    assert sorted(os.listdir(os.path.dirname(path))) == (["v0.docx"] if meta is None else ["meta.json", "v0.docx"])
+
+@pytest.mark.parametrize("record", [
+    b'{"filename": "a.docx", "created": false, "highest": 0, "versions": [{"n": 0}]}',   # false and true are numbers
+    b'{"filename": "a.docx", "created": true, "highest": 0, "versions": [{"n": 0}]}',    # to Python: 1970 as a date
+    b'{"filename": "a.docx", "created": null, "highest": 0, "versions": [{"n": 0}]}',
+    b'{"filename": "a.docx", "created": "1", "highest": 0, "versions": [{"n": 0}]}',
+    b'{"filename": "a.docx", "created": 1, "highest": 0, "versions": []}',               # old, but not a record of ours
+    b'{"filename": 5, "created": 1, "highest": 0, "versions": [{"n": 0}]}',
+    b'{"filename": "a.docx", "created": 1, "highest": 0, "versions": [{"n": true}]}',
+    b'{"filename": "a.docx", "created": 1, "versions": [{"n": 0}]}',                     # no highest number
+    b'{"filename": "a.docx", "created": 1, "highest": "0", "versions": [{"n": 0}]}',
+    b'{"filename": "a.docx", "created": 1, "highest": 0, "versions": [{"n": 0}, {"n": 1}]}',   # above the highest
+    b'{"filename": "a.docx", "created": 1, "highest": 1, "versions": [{"n": 0}, {"n": 0}]}',   # one number twice
+    b'{"filename": "a.docx", "created": 1, "highest": 1, "versions": [{"n": 1}]}',             # no version 0
+    b'{"filename": "a.docx", "created": 1, "highest": 2, "versions": [{"n": 0}, {"n": 2}, {"n": 1}]}',   # goes down
+    b'{"filename": "a.docx", "created": 1, "highest": 0, "versions": {"n": 0}}',
+    b'{"filename": "a.docx", "created": 1, "highest": true, "versions": [{"n": 0}]}',
+    b'{"filename": "a.docx", "created": 1, "highest": 1, "versions": [{"n": 0}, {"n": true}]}'])
+def test_a_broken_record_is_not_purged_as_if_it_were_old(store, record):
+    doc = store.create("a", b"x")
+    folder = os.path.join(store.root, "documents", doc.id)
+    with open(os.path.join(folder, "meta.json"), "wb") as fh: fh.write(record)
+    assert store.purge_old() == 0 and sorted(os.listdir(folder)) == ["meta.json", "v0.docx"]
+    assert store.list_documents() == ([], 1) and sorted(os.listdir(folder)) == ["meta.json", "v0.docx"]
+
+@pytest.mark.parametrize("gone", [0, 1])
+def test_a_document_with_a_version_file_gone_is_counted_not_listed(store, gone):
+    doc = store.create("a", b"0"); store.add_version(doc.id, b"1"); store.create("b", b"x")
+    os.remove(os.path.join(store.root, "documents", doc.id, f"v{gone}.docx"))   # as an interrupted erase leaves it
+    listed, unreadable = store.list_documents()
+    assert [d["filename"] for d in listed] == ["b.docx"] and unreadable == 1
+
+def test_stray_entries_are_counted_as_the_erase_removes_them(store):
+    docs = os.path.join(store.root, "documents")
+    doc = store.create("a", b"x")                        # a whole document under a staging name, as a crash just
+    os.rename(os.path.join(docs, doc.id), os.path.join(docs, ".staging-" + doc.id))   # before the rename leaves it
+    with open(os.path.join(docs, "stray.tmp"), "wb"): pass
+    assert store.list_documents() == ([], 2)
+    assert store.erase_documents() == (0, []) and store.list_documents() == ([], 0)
 
 
 def test_a_failed_metadata_save_leaves_no_version_file(store, tmp_path, monkeypatch):
@@ -233,6 +361,7 @@ def test_every_use_of_the_store_waits_for_the_lock(store, tmp_path):
         "create": lambda: store.create("new", b"x"),
         "version_bytes": lambda: store.version_bytes(doc.id, 0),
         "purge_old": store.purge_old,
+        "list_documents": store.list_documents,
         "erase_documents": store.erase_documents,
     }
     returned = []

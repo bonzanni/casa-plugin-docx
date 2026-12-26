@@ -339,6 +339,8 @@ def test_an_undeclared_argument_is_refused(store):
         call("read_docx", doc_id=doc_id, page_number=2)
     with pytest.raises(ToolError, match="verison"):
         call("export_docx", doc_id=doc_id, verison=0)
+    with pytest.raises(ToolError, match="doc_id"):
+        call("list_docx_documents", doc_id=doc_id)
 
 
 def test_an_unknown_document_is_refused(store):
@@ -398,7 +400,30 @@ def test_a_deposit_names_the_call_it_belongs_to(store, casa_dirs, monkeypatch):
     assert seen == ["toolu_1"] and casa_broker.call_id() is None
 
 
-# ---------------------------------------------------------------- erase
+# ---------------------------------------------------------------- the listing and the erase
+
+def test_the_listing_says_what_the_erase_would_delete_and_gives_no_id(store):
+    assert call("list_docx_documents") == {"documents": [], "total": 0}
+    doc_id = agreement(store)["doc_id"]
+    docx_server.edit(store, doc_id, 0, [{"op": "delete", "n": 8}])
+    other = store.create("other", simple_docx()).id
+    out = call("list_docx_documents")
+    assert set(out) == {"documents", "total"} and out["total"] == len(out["documents"]) == 2
+    assert {(d["filename"], d["version"], d["versions"]) for d in out["documents"]} == {
+        ("agreement.docx", 1, 2), ("other.docx", 0, 1)}
+    text = json.dumps(out)
+    assert "doc_id" not in text and doc_id not in text and other not in text
+    assert not re.search("[0-9a-f]{16}", text)
+    assert call("erase_docx_documents")["documents_removed"] == out["total"]
+
+
+def test_the_listing_counts_what_it_cannot_read(store):
+    agreement(store)
+    with open(os.path.join(store.root, "documents", "stray.tmp"), "wb"):
+        pass
+    out = call("list_docx_documents")
+    assert out["total"] == 1 and out["unreadable"] == 1
+
 
 def test_erase(store):
     doc_id = agreement(store)["doc_id"]

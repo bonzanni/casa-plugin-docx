@@ -248,6 +248,14 @@ def send(store: Store, doc_id: str, caption: str = "", version: int | None = Non
     return {**delivery.send_to_chat(data, doc.filename, caption or ""), "version": doc.version}
 
 
+def list_stored(store: Store) -> dict:
+    documents, unreadable = store.list_documents()
+    result = {"documents": documents, "total": len(documents)}
+    if unreadable:
+        result["unreadable"] = unreadable
+    return result
+
+
 def erase(store: Store) -> dict:
     """Casa's erase result: ``erasure`` is complete only when nothing is left."""
     removed, left = store.erase_documents()
@@ -259,7 +267,7 @@ def erase(store: Store) -> dict:
     if left:
         lines.append("Could not delete: " + ", ".join(f"documents/{name}" for name in left)
                      + "; run the erase again.")
-    lines.append("Not the plugin's to remove: files already exported or sent. Those in your chat stay there, "
+    lines.append("Not the plugin's to remove: files already exported or sent. Those sent to a chat stay there, "
                  "those in Casa's handoff folder are removed by Casa after its 7-day retention, and Home "
                  "Assistant backups taken earlier still hold this data.")
     return {"erasure": "incomplete" if left else "complete", "report": " ".join(lines), "documents_removed": removed}
@@ -404,15 +412,26 @@ def send_docx_to_chat(
         doc_id: DocId,
         caption: Annotated[str, Field(description="One short line under the file.")] = "",
         version: CurrentVersion = None) -> dict:
-    """Send the current version to the user's chat as a Word file, at most 20 MB. Returns the version sent and
-    handoff_path, the same file for another plugin."""
+    """Send the current version as a Word file, at most 20 MB, to your own chat with the user, which is not the
+    chat the user wrote in when another agent handed you the work. Returns the version sent and handoff_path, the
+    same file for another plugin."""
     return send(_store(), doc_id, caption, version)
 
 
 @_tool
+def list_docx_documents() -> dict:
+    """List every working document of this plugin, of every agent that uses it, newest first: what
+    erase_docx_documents would delete. Each has its filename, when it was created and when it expires (UTC), its
+    current version and how many versions are kept. unreadable, when there, counts damaged or stray entries the
+    erase deletes too. It gives no ids: a document is reached with the id its own new_docx or open_docx returned."""
+    return list_stored(_store())
+
+
+@_tool
 def erase_docx_documents() -> dict:
-    """Delete every working document of this plugin and all versions; needs the user's approval. Files already
-    exported or sent stay. Returns Casa's erase result: erasure complete or incomplete, and a report."""
+    """Delete every working document of this plugin and all versions, those of every agent that uses it; needs the
+    user's approval. Call list_docx_documents first and tell the user what will be deleted before you ask. Files
+    already exported or sent stay. Returns Casa's erase result: erasure complete or incomplete, and a report."""
     return erase(_store())
 
 

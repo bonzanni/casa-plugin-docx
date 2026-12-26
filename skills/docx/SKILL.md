@@ -169,7 +169,7 @@ It shows the items that changed with two either side, under their new `n`, and:
 - Changes other people made stay as they are, pending, next to yours.
 - A comment or bookmark on a paragraph you delete this way stays where it is, and the result names the item in `touched_marks`. Tell the user: once the deletion is accepted the comment marks an empty spot.
 - A paragraph you rewrite this way (`replace` with `text`) keeps its comments where they stand. A comment on the old text is on the new text once the change is accepted; if the paragraph had several comments on separate parts, only the last is, and the others mark the spot where their text was. For a few words inside a commented paragraph, `replace_text` is the better tool: a comment stays exactly on its words as long as the words you replace do not run across the comment's edge.
-- `replace_text` leaves alone text that runs across the edge of a tracked change, or that lies in a change inside another change, and counts it under `skipped`. Your own tracked changes count too, of this call and of earlier ones. So change a phrase once, in one `replace_text`, not in steps.
+- `replace_text` searches the text as you read it, so deleted text is not found at all. Text you can read that runs across the edge of a tracked change, or that lies in a change inside another change, is left alone and counted under `skipped`. Your own tracked changes count too, of this call and of earlier ones. So change a phrase once, in one `replace_text`, not in steps.
 - The reading shows the document as if everything were accepted. A paragraph deleted this way stays listed with `"change": "deleted"`.
 
 ## What the plugin does not do

@@ -589,3 +589,12 @@ def test_a_reference_after_a_mark_that_prints_nothing_still_stands_before_the_te
     edits.apply(document, [operation], track=TRACK)
     undone(p)
     assert layout(p) == ["<commentReference>", "The fee is due."]
+
+
+def test_an_empty_text_before_a_reference_is_not_the_text_of_the_run():
+    document = clauses()
+    p = paragraph_of(document, '<w:r><w:t></w:t><w:commentReference w:id="7"/><w:t>The fee is due.</w:t></w:r>')
+    edits.apply(document, [dict(op="replace", n=1, text="New")], track=TRACK)
+    undone(p)
+    order = [el.tag for el in p.iter(qn("w:t"), qn("w:commentReference")) if el.tag != qn("w:t") or el.text]
+    assert order == [qn("w:commentReference"), qn("w:t")]

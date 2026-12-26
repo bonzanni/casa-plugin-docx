@@ -223,3 +223,18 @@ def test_a_name_two_lists_share_is_refused():
     with pytest.raises(Refused) as exc:
         add_definition(root, "same", ["1."])
     assert "list-90" in exc.value.reason and "list-91" in exc.value.reason
+
+
+def test_a_deleted_paragraph_before_a_table_goes_when_none_of_its_text_survives():
+    """Word 16, asked: accepting removes a wholly deleted paragraph that stands before a table."""
+    w = corpus.W
+    mark = '<w:pPr><w:rPr><w:del w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>'
+    body = parse_xml(
+        f'<w:body {w}>'
+        f'<w:p>{mark}<w:del w:id="2" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>gone</w:delText></w:r></w:del></w:p>'
+        '<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>'
+        f'<w:p>{mark}<w:r><w:t>stays</w:t></w:r></w:p>'
+        '<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>'
+        '</w:body>')
+    gone, stays = body[0], body[2]
+    assert wml.joins_next(gone) and not wml.joins_next(stays)

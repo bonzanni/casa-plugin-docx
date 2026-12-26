@@ -85,15 +85,27 @@ def mark_change(p) -> str | None:
 
 
 def joins_next(p) -> bool:
-    """Whether accepting the changes joins this paragraph to the next: its mark is a tracked deletion and
-    the next block in the same body or cell is a paragraph. A deleted mark with nothing to join (the last
-    paragraph of the body or of a cell, or a table follows) leaves the paragraph standing."""
+    """Whether accepting the changes takes this paragraph away as a paragraph of its own: its mark is a
+    tracked deletion and either the next block in the same body or cell is a paragraph (it joins it), or a
+    table follows and nothing of its text survives (Word then removes it; asked of Word 16). A deleted mark
+    with nothing to join (the last paragraph of the body or of a cell, or text left before a table) leaves
+    the paragraph standing."""
     if mark_change(p) != "deleted":
         return False
     nxt = p.getnext()
     while nxt is not None and nxt.tag not in (W_P, W_TBL, W_SDT):
         nxt = nxt.getnext()
-    return nxt is not None and nxt.tag == W_P
+    if nxt is None:
+        return False
+    return nxt.tag == W_P or (nxt.tag == W_TBL and not _text_survives(p))
+
+
+def _text_survives(p) -> bool:
+    gone = (qn("w:del"), qn("w:moveFrom"))
+    for t in p.iter(qn("w:t")):
+        if "".join(t.itertext()) and not any(a.tag in gone for a in t.iterancestors()):
+            return True
+    return False
 
 
 def max_id(root) -> int:

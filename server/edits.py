@@ -1,4 +1,4 @@
-"""The edits of one ``edit_docx`` call, applied to a document in memory, without tracking.
+"""The edits of one ``edit_docx`` call, applied to a document in memory, optionally as tracked changes.
 
 This is the one module that removes or rewrites what a person wrote. ``apply`` works a call in four steps:
 check every edit, insert, rewrite in the order given, delete.
@@ -33,6 +33,7 @@ import build
 import headers
 import inline
 import reading
+import tracked
 import wml
 from inline import (W_BR, W_COMMENT_REFERENCE, W_CR, W_FLD_CHAR, W_FLD_CHAR_TYPE, W_NO_BREAK_HYPHEN, W_PPR, W_R,
                     W_RPR, W_RPR_CHANGE, W_T, W_TAB, W_TYPE, XML_SPACE)
@@ -65,6 +66,7 @@ class _Call:
     items: list                 # the items of the version read; item n is items[n - 1]
     numbers: dict               # item -> n
     in_field: set = field(init=False)   # the paragraphs of the version read that begin inside a field
+    marker: tracked.Marker | None = None
     lists: object = None        # build.Lists, made once the check has passed
     after: dict = field(default_factory=dict)       # n -> the last block this call put after item n
     changed: list = field(default_factory=list)     # items written or changed
@@ -87,14 +89,18 @@ def apply(document, edits: list, *, lists: dict | None = None, track: dict | Non
          "touched_marks": [{"n": 12, "what": ["comment", "change"]}],
          "anchors_moved": 2,
          "replace_text": [{"find": "...", "count": 3, "skipped": 0}],      one per replace_text edit, in order
-         "deleted": 2}
+         "deleted": 2,
+         "tracked": {"author": "...", "changes": 4}}
 
     A key with nothing to say is left out, ``elements`` aside. Every ``n`` in it is of the version read.
     Raises ``Refused``; the caller then discards the document, which may be changed halfway."""
-    if track is not None:
-        raise Refused("Edits as tracked changes are not built yet.")
     items = reading.item_elements(document)
     call = _Call(document, document.element.body, items, {item: n for n, item in enumerate(items, 1)})
+    if track is not None:
+        if (not isinstance(track, dict) or set(track) != {"author"}
+                or not isinstance(track["author"], str) or not track["author"].strip()):
+            raise Refused("Give track just one key, author, with a non-empty name.")
+        call.marker = tracked.Marker(document, track["author"])
     _check(call, edits)
     call.lists = build.Lists(document, lists)
     for step in _STEPS:
@@ -121,6 +127,8 @@ def _report(call: _Call) -> dict:
         "deleted": call.deleted,
     }
     report.update({key: value for key, value in said.items() if value})
+    if call.marker:
+        report["tracked"] = {"author": call.marker.author, "changes": call.marker.changes}
     return report
 
 
@@ -159,6 +167,8 @@ def _check(call: _Call, edits) -> None:
     for k, edit in enumerate(edits, 1):
         with _at(k, edit):
             _check_shape(edit)
+            if call.marker and (edit["op"].startswith("set") or "block" in edit):
+                raise Refused(tracked.UNSUPPORTED)
             _CHECKS[edit["op"]](call, edit)
     _check_together(edits)
 
@@ -270,13 +280,17 @@ def _check_insert(call: _Call, edit: dict) -> None:
     elif edit["at"] not in ("start", "end"):
         raise Refused(f"the key 'at' is \"start\" or \"end\", not {edit['at']!r}.")
     _check_blocks(call, edit["blocks"])
+    if call.marker and any(b.get("type", "paragraph") != "paragraph" for b in edit["blocks"]):
+        raise Refused(tracked.UNSUPPORTED)
 
 
 def _check_replace(call: _Call, edit: dict) -> None:
     n = edit["n"]
     if _one_of(edit, "text", "block") == "text":
-        _text_paragraph(call, n, "use set_cell, or replace with a block", "replace it with a block")
+        p = _text_paragraph(call, n, "use set_cell, or replace with a block", "replace it with a block")
         _check_text(edit["text"])
+        if call.marker and inline.to_text(inline.read(p)[0]) != inline.to_text(inline.parse(edit["text"])):
+            tracked.check_deletion(p, mark=False, where=f"item {n}")
     else:
         _refuse_section_break(n, _item(call, n))
         _check_block(call, edit["block"])
@@ -289,7 +303,15 @@ def _check_delete(call: _Call, edit: dict) -> None:
         raise Refused(f"the key 'to' is the last item to delete, {n} or more, not {to}.")
     _item(call, to)
     for k in range(n, to + 1):
-        _refuse_section_break(k, call.items[k - 1])
+        item = call.items[k - 1]
+        _refuse_section_break(k, item)
+        if call.marker:
+            if item.tag != wml.W_P or _is_page_break(item):
+                raise Refused(tracked.UNSUPPORTED)
+            if k == len(call.items):
+                raise Refused("the last paragraph of a document cannot be deleted as a tracked change; "
+                              "delete its text with replace instead.")
+            tracked.check_deletion(item, where=f"item {k}")
 
 
 def _check_set(call: _Call, edit: dict) -> None:
@@ -480,6 +502,9 @@ def _build_at(call: _Call, blocks: list, put) -> list:
 
 def _new_items(call: _Call, blocks: list, put) -> list:
     new = _build_at(call, blocks, put)
+    if call.marker:
+        for p in new:
+            tracked.mark_inserted(p, call.marker)
     call.changed.extend(new)
     call.tables.extend(element for element in new if element.tag == wml.W_TBL)
     return new
@@ -515,8 +540,15 @@ def _replace(call: _Call, edit: dict) -> None:
     item = call.items[n - 1]
     if "text" in edit:
         old = _content(call, item)
-        _rewrite(call, item, inline.parse(edit["text"]))
-        _lost(call, n, old, inline.read(item)[1], _mark(item))
+        pieces = inline.parse(edit["text"])
+        if call.marker:
+            if inline.to_text(inline.read(item)[0]) == inline.to_text(pieces):
+                return
+            tracked.replace_paragraph(item, pieces, call.marker)
+            _note(call.touched, n, [kind for kind in (*old, *_mark(item)) if kind in _MARKS])
+        else:
+            _rewrite(call, item, pieces)
+            _lost(call, n, old, inline.read(item)[1], _mark(item))
         call.changed.append(item)
         return
     old = _held(call, _paragraphs(item))
@@ -614,7 +646,10 @@ def _replace_text(call: _Call, edit: dict) -> None:
         if matches:
             marks = [kind for kind in (*inline.read(p)[1], *_mark(p)) if kind in _MARKS]
             for match in matches:
-                _write(isolate(match), pieces)
+                if call.marker:
+                    tracked.replace_runs(isolate(match, call.marker), edit["with"], call.marker)
+                else:
+                    _write(isolate(match), pieces)
             if item is not None:
                 call.changed.append(item)
                 if item in call.numbers:
@@ -676,7 +711,6 @@ def _write(runs: list, pieces: list) -> None:
         run.getparent().remove(run)
 
 
-# A call with `track` gets, per kind of edit, a function of the same shape in tables like these.
 _STEPS = ({"insert": _insert},
           {"replace": _replace, "set": _set, "set_cell": _set_cell, "replace_text": _replace_text,
            "set_header": _set_header, "set_footer": _set_header})
@@ -689,6 +723,12 @@ def _delete(call: _Call, edits: list) -> None:
     that stays."""
     gone = {call.items[n - 1]: n for edit in edits if edit["op"] == "delete" for n in _named(edit)}
     if not gone:
+        return
+    if call.marker:
+        for p, n in gone.items():
+            _note(call.touched, n, [kind for kind in _held(call, [p]) if kind in _MARKS])
+            tracked.mark_deleted(p, call.marker)
+            call.changed.append(p)
         return
     first = min(gone, key=gone.get)
     if not any(_paragraphs(item) for item in reading.item_elements(call.document) if item not in gone):
@@ -794,14 +834,14 @@ def skipped_matches(p, find: str, *, in_field: bool = False) -> int:
     return _search(p, find, in_field)[1]
 
 
-def isolate(match) -> list:
+def isolate(match, marker=None) -> list:
     """Split the runs at the two ends of a match and return the runs (``w:r``) that now hold exactly the
     matched text, in order, still in place. Each piece of a split run keeps the run's properties; a
     tracked change of them (``w:rPrChange``) is kept on every piece, each copy under a new ``w:id`` above
     every id of the part. The other matches of the same search stay good, in whatever order they are
     isolated."""
-    _split_before(match.atoms, match.start)
-    _split_before(match.atoms, match.end)
+    _split_before(match.atoms, match.start, marker)
+    _split_before(match.atoms, match.end, marker)
     runs = []
     for atom in match.atoms[match.start:match.end]:
         if not runs or runs[-1] is not atom.run:
@@ -908,7 +948,7 @@ def _shown(t) -> str:
     return text if t.get(XML_SPACE) == "preserve" else text.strip(" \t\r\n").replace("\t", " ")
 
 
-def _split_before(atoms: list, k: int) -> None:
+def _split_before(atoms: list, k: int, marker) -> None:
     """Cut a run in two where atom k begins, unless the run begins or ends there: what the run says from
     atom k on moves to a new run after it, and the atoms follow."""
     if not 0 < k < len(atoms) or atoms[k - 1].run is not atoms[k].run:
@@ -932,7 +972,7 @@ def _split_before(atoms: list, k: int) -> None:
     rest.extend(moving)
     run.addnext(rest)
     for change in rest.iter(W_RPR_CHANGE):
-        change.set(W_ID, str(wml.max_id(run.getroottree().getroot()) + 1))
+        change.set(W_ID, marker.next_id() if marker else str(wml.max_id(run.getroottree().getroot()) + 1))
     for atom in atoms[k:]:
         if atom.run is not run:
             break

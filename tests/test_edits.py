@@ -601,7 +601,7 @@ def test_other_calls_that_are_refused_whole():
     before = etree.tostring(document.element)
     for not_edits in (None, {}, [], "delete 3"):
         refused(document, not_edits, r"edits must be a list")
-    refused(document, [{"op": "delete", "n": 1}], r"tracked changes are not built yet", track={"author": "Clara"})
+    refused(document, [{"op": "delete", "n": 1}], r"author", track={"author": ""})
     assert etree.tostring(document.element) == before
     page_break = written([{"type": "page_break"}, {"text": "x"}])
     refused(page_break, [{"op": "replace", "n": 1, "text": "x"}], r"item 1 is a page break")

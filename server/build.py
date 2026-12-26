@@ -150,11 +150,18 @@ def drop_unused_links(document) -> int:
     return sum(_drop_unused(part, part.element) for part in parts.values())
 
 
+_RELATIONSHIPS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+
+
 def _drop_unused(part, root) -> int:
-    """Remove the part's links and pictures whose id is the value of no attribute at all in ``root``."""
+    """Remove the part's links and pictures that nothing in ``root`` refers to. A reference is an attribute
+    of the relationships namespace (``r:id``, ``r:embed``, ``r:link``, ``r:pict``, ...) or VML's ``o:relid``;
+    a style or bookmark that happens to be called ``rId1`` is not one."""
     links = {rel_id for rel_id, rel in part.rels.items() if rel.reltype in (RT.HYPERLINK, RT.IMAGE)}
     if links:
-        links.difference_update(*(el.attrib.values() for el in root.iter("*")))
+        links.difference_update(
+            value for el in root.iter("*") for name, value in el.attrib.items()
+            if name.startswith(_RELATIONSHIPS) or name.endswith("}relid"))
     for rel_id in links:
         del part.rels[rel_id]
     return len(links)

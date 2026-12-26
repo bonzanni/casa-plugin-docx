@@ -164,8 +164,12 @@ def _separate_reference(run, marker):
         reference.append(deepcopy(props))
         for change in reference.iter(W_RPR_CHANGE):
             change.set(_ID, marker.next_id())
+    first = next(child for child in run if child.tag != W_RPR)
     reference.extend(run.findall(W_COMMENT_REFERENCE))
-    run.addnext(reference)
+    if first.getparent() is reference:       # the reference stood before the run's text: it stays before it
+        run.addprevious(reference)
+    else:
+        run.addnext(reference)
 
 
 def mark_deleted(p, marker, *, mark: bool = True) -> None:
@@ -185,10 +189,25 @@ def replace_paragraph(p, pieces, marker) -> None:
     if runs:
         change = marker.ins()
         change.extend(runs)
-        at = len(p)
-        while at and (p[at - 1].tag in _ENDS or p[at - 1].find(W_COMMENT_REFERENCE) is not None):
-            at -= 1
-        p.insert(at, change)
+        p.insert(_place_of_new_text(p), change)
+
+
+_STARTS = {qn("w:bookmarkStart"), qn("w:commentRangeStart")}
+
+
+def _place_of_new_text(p) -> int:
+    """After every range start of the paragraph and before the first range end that follows them, so that a
+    comment or bookmark covers the new text once the change is accepted, as it does after a plain edit.
+    With no such end: at the end, before the comment references."""
+    children = list(p)
+    after_starts = 1 + max((k for k, child in enumerate(children) if child.tag in _STARTS), default=-1)
+    for k in range(after_starts, len(children)):
+        if children[k].tag in _ENDS:
+            return k
+    at = len(children)
+    while at > after_starts and children[at - 1].find(W_COMMENT_REFERENCE) is not None:
+        at -= 1
+    return at
 
 
 def replace_runs(runs: list, new_text: str, marker) -> None:

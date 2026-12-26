@@ -844,3 +844,13 @@ def docx_bytes(document) -> bytes:
     out = io.BytesIO()
     document.save(out)
     return out.getvalue()
+
+
+def test_a_bookmark_or_style_called_like_a_relationship_does_not_keep_an_unused_link():
+    document = build.new_document()
+    p = document.add_paragraph("Text")
+    gone = a_link(document.part, "gone")
+    p._p.append(parse_xml(f'<w:bookmarkStart {nsdecls("w")} w:id="5" w:name="{gone}"/>'))
+    p._p.append(parse_xml(f'<w:bookmarkEnd {nsdecls("w")} w:id="5"/>'))
+    assert build.drop_unused_links(document) == 1
+    assert not any(b"example/gone" in part for part in parts_of(saved(document)).values())

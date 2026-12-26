@@ -107,6 +107,7 @@ def apply(document, edits: list, *, lists: dict | None = None, track: dict | Non
     _check(call, edits)
     call.lists = build.Lists(document, lists)
     open_fields = _open_fields(call.body)
+    revisions = {el: n for n, item in enumerate(items, 1) for el in item.iter("*") if el.get(W_AUTHOR) is not None}
     for step in _STEPS:
         for k, edit in enumerate(edits, 1):
             if edit["op"] in step:
@@ -114,6 +115,11 @@ def apply(document, edits: list, *, lists: dict | None = None, track: dict | Non
                     step[edit["op"]](call, edit)
     _delete(call, edits)
     _refuse_touching_tables(call)
+    for revision, n in revisions.items():
+        # the floor under what each edit reports: no revision someone made leaves the document unnamed
+        if all(above is not call.body for above in revision.iterancestors()):
+            _note(call.dropped, n, ["change"])
+            _note(call.touched, n, ["change"])
     if _open_fields(call.body) > open_fields:
         raise Refused("the edits take away the end of a field that runs over several paragraphs, such as a "
                       "table of contents, and leave its start; Word would then show the field's code as text. "
@@ -125,13 +131,14 @@ _GONE = {qn("w:del"), qn("w:moveFrom")}
 
 
 def _open_fields(body) -> int:
-    """Field starts less field ends, in the text as it reads once tracked changes are accepted. Word 16,
-    asked: an end without a start is ignored; a start without an end shows the field's code as text."""
+    """Field starts left without an end, in the text as it reads once tracked changes are accepted. Word 16,
+    asked: an end without a start is ignored (so it closes nothing here either); a start without an end
+    shows the field's code as text."""
     count = 0
     for mark in body.iter(W_FLD_CHAR):
         if not any(above.tag in _GONE for above in mark.iterancestors()):
             kind = mark.get(W_FLD_CHAR_TYPE)
-            count += (kind == "begin") - (kind == "end")
+            count = count + 1 if kind == "begin" else max(0, count - 1) if kind == "end" else count
     return count
 
 

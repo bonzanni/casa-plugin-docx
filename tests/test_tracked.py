@@ -523,3 +523,51 @@ def test_word():
         assert result["opened"], (case, result)
         assert result["revisions"] == count, (case, result)
         assert [p["text"] for p in result["accepted"]] == expected[case], case
+
+
+# ---------------------------------------------------------------- a rewritten paragraph and its comment
+
+REFERENCE_RUN = '<w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference w:id="7"/></w:r>'
+
+
+def paragraph_of(document, inner: str):
+    p = parse_xml(f"<w:p {W}>{inner}</w:p>")
+    document.element.body.insert(0, p)
+    return p
+
+
+@pytest.mark.parametrize("inner, accepted, rejected", [
+    # Google's export: an empty run with a look of its own after the reference
+    ('<w:commentRangeStart w:id="7"/><w:r><w:t>Old text</w:t></w:r><w:commentRangeEnd w:id="7"/>' + REFERENCE_RUN
+     + '<w:r><w:rPr><w:b/></w:rPr></w:r>',
+     ["<commentRangeStart>", "New", "<commentRangeEnd>", "<commentReference>"],
+     ["<commentRangeStart>", "Old text", "<commentRangeEnd>", "<commentReference>"]),
+    # the comment is on a part of the text: once accepted it is on the new text, as after a plain edit
+    ('<w:r><w:t xml:space="preserve">Old </w:t></w:r><w:commentRangeStart w:id="7"/><w:r><w:t>text</w:t></w:r>'
+     '<w:commentRangeEnd w:id="7"/>' + REFERENCE_RUN + '<w:r><w:t xml:space="preserve"> here</w:t></w:r>',
+     ["<commentRangeStart>", "New", "<commentRangeEnd>", "<commentReference>"],
+     ["Old ", "<commentRangeStart>", "text", "<commentRangeEnd>", "<commentReference>", " here"]),
+    # a range that began in an earlier paragraph and ends in this one
+    ('<w:r><w:t>Old</w:t></w:r><w:commentRangeEnd w:id="7"/>' + REFERENCE_RUN + '<w:r><w:t xml:space="preserve"> text</w:t></w:r>',
+     ["New", "<commentRangeEnd>", "<commentReference>"],
+     ["Old", "<commentRangeEnd>", "<commentReference>", " text"]),
+    # no anchor at all
+    ('<w:r><w:t>Old text</w:t></w:r>', ["New"], ["Old text"]),
+])
+def test_a_rewritten_paragraph_keeps_its_comment_on_the_text_either_way(inner, accepted, rejected):
+    document = clauses()
+    p = paragraph_of(document, inner)
+    report = edits.apply(document, [dict(op="replace", n=1, text="New")], track=TRACK)
+    assert report["tracked"]["author"] == AUTHOR
+    assert layout(taken(p)) == accepted
+    undone(p)
+    assert layout(p) == rejected
+
+
+def test_a_reference_that_stood_before_the_text_of_its_run_stays_before_it():
+    document = clauses()
+    p = paragraph_of(document, '<w:commentRangeStart w:id="7"/><w:r><w:t>ABC</w:t></w:r><w:commentRangeEnd w:id="7"/>'
+                               '<w:r><w:commentReference w:id="7"/><w:t>tail</w:t></w:r>')
+    edits.apply(document, [dict(op="replace", n=1, text="New")], track=TRACK)
+    undone(p)
+    assert layout(p) == ["<commentRangeStart>", "ABC", "<commentRangeEnd>", "<commentReference>", "tail"]

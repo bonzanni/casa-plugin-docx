@@ -111,8 +111,8 @@ def _text_survives(p) -> bool:
     for run in p.iter(qn("w:r")):
         if any(above.tag in gone for above in run.iterancestors()):
             continue
-        for child in run:
-            if child.tag in _PRINTS and (child.tag != qn("w:t") or child.text):
+        for mark in run.iter(*_PRINTS):      # also inside mc:AlternateContent
+            if mark.tag != qn("w:t") or mark.text:
                 return True
     return False
 

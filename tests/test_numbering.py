@@ -251,3 +251,16 @@ def test_a_mark_that_prints_counts_as_text_left_before_a_table():
         f'<w:p>{mark}<w:r><w:t></w:t></w:r></w:p>{table}'
         '</w:body>')
     assert [wml.joins_next(p) for p in body.findall(wml.W_P)] == [False, True, True]
+
+
+def test_text_inside_a_compatibility_branch_counts_as_text_left_before_a_table():
+    w = corpus.W
+    mc = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+    body = parse_xml(
+        f'<w:body {w} {mc}>'
+        '<w:p><w:pPr><w:rPr><w:del w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>'
+        '<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:t>kept</w:t></mc:Choice>'
+        '<mc:Fallback><w:t>kept</w:t></mc:Fallback></mc:AlternateContent></w:r></w:p>'
+        '<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>'
+        '</w:body>')
+    assert not wml.joins_next(body[0])

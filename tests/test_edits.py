@@ -1694,3 +1694,29 @@ def test_a_field_of_several_paragraphs_can_go_as_a_whole_or_lose_its_start():
     assert apply(document, [{"op": "delete", "n": 2}])["deleted"] == 1
     document, _ = contents()
     assert apply(document, [{"op": "delete", "n": 2, "to": 4}], track={"author": "Mira Okonjo"})["tracked"]
+
+
+def test_two_fields_cannot_hide_each_other_from_the_guard():
+    """The first field loses its start (harmless), the second its end: the second is the one Word shows as
+    code, and an end left over earlier in the text closes nothing."""
+    document = written([{"text": "Agreement"}])
+    for _ in range(2):
+        para(document, OPENS + run_xml("Fees 2"))
+        para(document, run_xml("Term 4") + CLOSES)
+    para(document, run_xml("Last"))
+    for track in (None, {"author": "Mira Okonjo"}):
+        with pytest.raises(Refused, match="end of a field"):
+            apply(reopened(document), [{"op": "replace", "n": 2, "text": "x"}, {"op": "replace", "n": 5, "text": "y"}],
+                  track=track)
+
+
+def test_no_revision_leaves_the_document_unnamed_whatever_the_edit():
+    """The floor under every edit's own report: here `set` takes a paragraph out of its list, and with the
+    numbering properties goes someone's tracked change of the numbering."""
+    document = written([{"text": "One", "list": "clauses"}, {"text": "Two"}], {"clauses": ["1."]})
+    num_pr = document.element.body[0].pPr.numPr
+    num_pr.append(parse_xml(f'<w:numberingChange {W} w:id="90" w:author="Alice" w:date="2026-01-01T00:00:00Z" '
+                            'w:original="%1:1:0:."/>'))
+    report = apply(document, [{"op": "set", "n": 1, "list": None}])
+    assert report["dropped"] == [{"n": 1, "what": ["change"]}]
+    assert report["touched_marks"] == [{"n": 1, "what": ["change"]}]

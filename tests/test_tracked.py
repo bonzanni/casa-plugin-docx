@@ -646,3 +646,15 @@ def test_a_reference_wrapped_inside_a_run_is_refused_and_the_paragraph_is_left_a
     with pytest.raises(Refused, match="comment's mark inside another element"):
         edits.apply(document, [operation], track=TRACK)
     assert canonical(p) == before
+
+
+def test_the_check_of_a_tracked_rewrite_does_not_depend_on_what_an_earlier_edit_of_the_call_will_do():
+    document = clauses()
+    mc = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+    paragraph_of(document, f'<w:r {mc}><w:t>Costs </w:t><mc:AlternateContent><mc:Choice Requires="w14">'
+                           '<w:commentReference w:id="7"/></mc:Choice></mc:AlternateContent></w:r>')
+    before = canonical(document.element.body)
+    with pytest.raises(Refused, match="comment's mark inside another element"):
+        edits.apply(document, [dict(op="replace_text", find="Costs", **{"with": "Fees"}, all=True),
+                               dict(op="replace", n=1, text="Costs ")], track=TRACK)
+    assert canonical(document.element.body) == before

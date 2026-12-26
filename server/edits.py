@@ -318,7 +318,7 @@ def _check_replace(call: _Call, edit: dict) -> None:
     if _one_of(edit, "text", "block") == "text":
         p = _text_paragraph(call, n, "use set_cell, or replace with a block", "replace it with a block")
         _check_text(edit["text"])
-        if call.marker and inline.to_text(inline.read(p)[0]) != inline.to_text(inline.parse(edit["text"])):
+        if call.marker:     # also when the text is the same now: an earlier edit of the call may change it
             tracked.check_deletion(p, mark=False, where=f"item {n}")
     else:
         _refuse_section_break(n, _item(call, n))

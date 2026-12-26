@@ -133,7 +133,13 @@ def _runs(container, where):
 def check_deletion(p, *, mark=True, where="the paragraph") -> list:
     if mark and wml.mark_change(p) == "deleted":
         raise Refused(f"{where} is already deleted as a tracked change. Leave it out of the delete.")
-    return list(_runs(p, where))
+    runs = list(_runs(p, where))
+    for run in runs:
+        if any(reference.getparent() is not run for reference in run.iter(W_COMMENT_REFERENCE)):
+            # only a reference that is a child of the run can be kept out of the deletion
+            raise Refused(f"{where} holds a comment's mark inside another element, where this plugin cannot "
+                          "keep it out of a deletion; change it in a call without `track`.")
+    return runs
 
 
 def _delete_runs(runs, marker):

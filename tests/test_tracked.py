@@ -633,3 +633,16 @@ def test_each_piece_of_a_run_cut_at_a_reference_keeps_the_formatting_revision_un
     assert len(ids) == 3 and len(set(ids)) == 3 and "40" in ids
     every = [el.get(ID) for el in document.element.body.iter(INS, DEL, qn("w:rPrChange"))]
     assert len(set(every)) == len(every)
+
+
+@pytest.mark.parametrize("operation", [dict(op="replace", n=1, text="New"), dict(op="delete", n=1)])
+def test_a_reference_wrapped_inside_a_run_is_refused_and_the_paragraph_is_left_alone(operation):
+    document = clauses()
+    mc = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+    p = paragraph_of(document, f'<w:r {mc}><w:t>a</w:t><mc:AlternateContent><mc:Choice Requires="w14">'
+                               '<w:commentReference w:id="7"/></mc:Choice><mc:Fallback>'
+                               '<w:commentReference w:id="7"/></mc:Fallback></mc:AlternateContent><w:t>b</w:t></w:r>')
+    before = canonical(p)
+    with pytest.raises(Refused, match="comment's mark inside another element"):
+        edits.apply(document, [operation], track=TRACK)
+    assert canonical(p) == before

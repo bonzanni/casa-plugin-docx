@@ -9,6 +9,10 @@ The plugin is generic: it knows nothing of what a text means. It needs no setup:
 - **Casa 0.372.0 or later**, for the result contract in the manifest and the delivery of a file into the chat. Built and tested against 0.400.3.
 - **An `amd64` Home Assistant host.** `server/vendor/` holds compiled modules for CPython 3.11 on linux x86_64 only, so on `aarch64` the plugin's server cannot start.
 
+## Install
+
+Ask the assistant, for example: *"Install the Word plugin from bonzanni/casa-plugin-docx for the assistant."* The configurator installs the latest release and assigns it. Any agent can have it; assign it with the `read` profile to an agent that should open and pass on Word files but not change them.
+
 ## Tools
 
 | Tool | Description |
@@ -49,6 +53,13 @@ The plugin is generic: it knows nothing of what a text means. It needs no setup:
 - A document built on a base file leaves the base's body text, comments, notes, title and author names behind, and links and pictures only they used. What is part of its layout stays: headers and footers with their wording, note separators, custom XML parts, the company name in the file's properties.
 - References to a clause number in a sentence are plain text and do not follow the numbering.
 - Working documents are removed 7 days after they were made. Exported files stay in Casa's handoff folder for Casa's own 7 days; `erase_docx_documents` does not touch them, files in the chat, or Home Assistant backups.
+
+## Uninstalling
+
+When you uninstall the plugin, Casa asks what to do with its data:
+
+- **Keep data**: the plugin is removed and its data folder stays.
+- **Erase data**: `erase_docx_documents` deletes every working document.
 
 ## Env vars
 

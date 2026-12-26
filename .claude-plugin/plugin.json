@@ -3,6 +3,8 @@
   "version": "0.1.0",
   "description": "Build, read and edit Word documents (.docx): styles, numbered lists, tables, headers and footers, tracked changes.",
   "author": {"name": "Nicola Bonzanni", "url": "https://github.com/bonzanni"},
+  "homepage": "https://github.com/bonzanni/casa-plugin-docx",
+  "repository": "https://github.com/bonzanni/casa-plugin-docx",
   "license": "MIT",
   "keywords": ["casa", "docx", "word", "mcp"],
   "casa": {

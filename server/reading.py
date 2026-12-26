@@ -112,7 +112,11 @@ def _visible_border(table):
 
 def _table(table, paragraph, has):
     rows = [[_cell(cell, paragraph, has) for cell in row] for row in wml.table_cells(table)]
-    return {"type": "table", "rows": rows}
+    item = {"type": "table", "rows": rows}
+    trs = table.findall(qn("w:tr"))
+    if trs and all(wml.on_off(tr.find(qn("w:trPr") + "/" + qn("w:cantSplit"))) for tr in trs):
+        item["keep_together"] = True
+    return item
 
 
 def _cell(cell, paragraph, has):
@@ -122,6 +126,7 @@ def _cell(cell, paragraph, has):
             content.append(_table(block, paragraph, has))
         else:
             item = paragraph(block)
+            item.pop("keep_with_next", None)  # in a cell it is how a table is kept together, said on the table
             for name in item.get("has", ()):
                 has[name] = None
             if item.get("type") == "page_break":

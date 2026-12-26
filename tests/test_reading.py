@@ -192,3 +192,12 @@ def test_filter_keeps_item_addresses_and_literal_tags():
     assert result["items"] == [dict(n=2, text="&lt;b>")]
     assert result["next_start"] == 4 and result["items_total"] == 4
     assert _read(doc, contains="<b>", start=4)["next_start"] is None
+
+
+def test_a_table_kept_together_says_so_once():
+    import build
+    document = docx.Document()
+    blocks = [{"type": "table", "keep_together": True, "rows": [["a", "b"], ["c", "d"]]}]
+    build.append(document, build.make(document, blocks, build.Lists(document, None), []))
+    table = reading.items(document)[-1]
+    assert table["keep_together"] is True and table["rows"] == [["a", "b"], ["c", "d"]]

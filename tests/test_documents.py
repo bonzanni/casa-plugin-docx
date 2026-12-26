@@ -144,11 +144,11 @@ def test_the_listing_orders_equal_times_by_name(store, monkeypatch):
 
 def test_the_listing_holds_the_lock_while_it_reads(store, monkeypatch):
     store.create("a", b"x")
-    real, held = store._meta, []
-    def meta(name):
+    real, held = os.listdir, []
+    def listdir(path):
         held.append(store._lock_path in documents._held)
-        return real(name)
-    monkeypatch.setattr(store, "_meta", meta)
+        return real(path)
+    monkeypatch.setattr(documents.os, "listdir", listdir)
     assert len(store.list_documents()[0]) == 1 and held == [True]
 
 def test_the_listing_removes_what_expired(store, monkeypatch):
@@ -168,13 +168,13 @@ def test_the_listing_gives_no_id(store):
         assert set(entry) == {"filename", "created", "expires", "version", "versions"}
     assert not re.search("[0-9a-f]{16}", repr(listed)) and not any(doc.id in repr(listed) for doc in made)
 
-def test_the_listing_leaves_out_what_the_history_does_not_record(store):
+def test_the_listing_reads_the_record_and_repairs_nothing(store):
     doc = store.create("a", b"0")
     folder = os.path.join(store.root, "documents", doc.id)
     with open(os.path.join(folder, "v1.docx"), "wb") as fh: fh.write(b"never recorded")
     (entry,), unreadable = store.list_documents()
     assert (entry["version"], entry["versions"], unreadable) == (0, 1, 0)
-    assert sorted(os.listdir(folder)) == ["meta.json", "v0.docx"]
+    assert sorted(os.listdir(folder)) == ["meta.json", "v0.docx", "v1.docx"]   # the next use of the document tidies
 
 def test_the_listing_is_what_the_erase_removes(store):
     for name in "abc": store.create(name, b"x")
@@ -183,8 +183,10 @@ def test_the_listing_is_what_the_erase_removes(store):
     assert store.list_documents() == ([], 0)
 
 @pytest.mark.parametrize("meta", [None, b"{", b"[]", b"{}", b'{"created": null}',
-                                  b'{"filename": "a.docx", "created": 9e9, "highest": 0, "versions": []}'])
-def test_a_document_whose_record_is_broken_is_counted_not_listed(store, meta):
+                                  b'{"filename": "a.docx", "created": 9e9, "highest": 0, "versions": []}',
+                                  b'{"filename": 5, "created": 9e9, "highest": 0, "versions": [{"n": 0}]}',
+                                  b'{"filename": "a.docx", "created": 1e300, "highest": 0, "versions": [{"n": 0}]}'])
+def test_a_document_whose_record_is_broken_is_counted_and_left_as_it_is(store, meta):
     store.create("good", b"x"); bad = store.create("bad", b"x")
     path = os.path.join(store.root, "documents", bad.id, "meta.json")
     os.remove(path)
@@ -192,6 +194,7 @@ def test_a_document_whose_record_is_broken_is_counted_not_listed(store, meta):
         with open(path, "wb") as fh: fh.write(meta)
     listed, unreadable = store.list_documents()
     assert [d["filename"] for d in listed] == ["good.docx"] and unreadable == 1
+    assert sorted(os.listdir(os.path.dirname(path))) == (["v0.docx"] if meta is None else ["meta.json", "v0.docx"])
 
 def test_stray_entries_are_counted_as_the_erase_removes_them(store):
     docs = os.path.join(store.root, "documents")

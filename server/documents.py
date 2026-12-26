@@ -42,7 +42,7 @@ LOCK_NAME = "documents.lock"
 
 _ID_RE = re.compile(r"^[0-9a-f]{16}$")
 _STAGING = ".staging-"
-_BROKEN = (OSError, ValueError, KeyError, IndexError, TypeError)   # what reading a damaged meta.json raises
+_BROKEN = (OSError, ValueError, KeyError, IndexError, TypeError, OverflowError)   # what a damaged meta.json raises
 
 _table_guard = threading.Lock()
 _thread_locks: dict[str, threading.RLock] = {}   # lock path -> the lock between this process's threads
@@ -297,17 +297,25 @@ class Store:
         gone, so one seen here was left by a crash.
 
         An entry has no id. Every agent that has the plugin shares this store, and an id is all
-        one needs to read or change a document: the listing says what exists, it gives no access."""
+        one needs to read or change a document: the listing says what exists, it gives no access.
+
+        It reads each record as it is and repairs nothing: the reconciling read the other methods
+        use would delete the files of a document whose record is damaged, and a listing must not."""
         self.purge_old(now)
         found, unreadable = [], 0
         for name in os.listdir(self._docs):
             try:
-                _, meta = self._meta(name)
+                if not _ID_RE.match(name):
+                    raise ValueError(name)
+                with open(os.path.join(self._docs, name, "meta.json"), encoding="utf-8") as fh:
+                    meta = json.load(fh)
                 created, versions = meta["created"], meta["versions"]
+                if not isinstance(meta["filename"], str):
+                    raise TypeError("filename")
                 found.append((-created, meta["filename"], {
                     "filename": meta["filename"], "created": _utc(created), "expires": _utc(created + RETENTION_S),
                     "version": versions[-1]["n"], "versions": len(versions)}))
-            except (Refused, *_BROKEN):
+            except _BROKEN:
                 unreadable += 1
         return [entry for *_, entry in sorted(found, key=lambda f: f[:2])], unreadable
 

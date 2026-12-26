@@ -215,6 +215,7 @@ def test_a_document_whose_record_is_broken_is_counted_and_left_as_it_is(store, m
     b'{"filename": "a.docx", "created": 1, "highest": 0, "versions": [{"n": 0}, {"n": 1}]}',   # above the highest
     b'{"filename": "a.docx", "created": 1, "highest": 1, "versions": [{"n": 0}, {"n": 0}]}',   # one number twice
     b'{"filename": "a.docx", "created": 1, "highest": 1, "versions": [{"n": 1}]}',             # no version 0
+    b'{"filename": "a.docx", "created": 1, "highest": 2, "versions": [{"n": 0}, {"n": 2}, {"n": 1}]}',   # goes down
     b'{"filename": "a.docx", "created": 1, "highest": 0, "versions": {"n": 0}}',
     b'{"filename": "a.docx", "created": 1, "highest": true, "versions": [{"n": 0}]}',
     b'{"filename": "a.docx", "created": 1, "highest": 1, "versions": [{"n": 0}, {"n": true}]}'])
